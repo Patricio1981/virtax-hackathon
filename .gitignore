@@ -1,0 +1,9 @@
+/target
+
+# Server access never belongs here
+*.pem
+*.key
+id_*
+.env*
+connect.sh
+vm.sh

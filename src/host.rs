@@ -1,0 +1,201 @@
+//! What a group copy asks of virtax, and the control API doing it.
+//!
+//! The copy is written against [`Host`] so that its order and its way back from a failure are tested without a server.
+
+use std::collections::BTreeMap;
+
+use virtax::{Arrival, Client, Phase, PointState, RemoveDisks};
+
+/// The label that says which group a machine is in. Nothing without it is ever touched.
+pub const GROUP: &str = "groupfork.group";
+
+pub type Result<T, E = Failure> = std::result::Result<T, E>;
+
+/// Why a step was not done, in words for the person running it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure(pub String);
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Failure {}
+
+impl From<virtax::Error> for Failure {
+    fn from(error: virtax::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+/// A machine of a group: what a copy of it has to be given again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub running: bool,
+    pub nets: Vec<virtax::Net>,
+    /// Its disks, by block name.
+    pub blocks: Vec<String>,
+}
+
+/// The operations a group copy is made of. Each answers once it is done, not once it is agreed.
+#[allow(async_fn_in_trait)]
+pub trait Host {
+    async fn members(&self, group: &str) -> Result<Vec<Member>>;
+    async fn pause(&self, machine: &str) -> Result<()>;
+    async fn resume(&self, machine: &str) -> Result<()>;
+    /// Takes a point of a machine and answers its id, before it is ready.
+    async fn capture(&self, machine: &str, group: &str) -> Result<String>;
+    /// Waits until machines can be made from the point.
+    async fn point_ready(&self, point: &str) -> Result<()>;
+    async fn remove_point(&self, point: &str) -> Result<()>;
+    /// Ends a machine at once and removes it with its disks, which frees its addresses.
+    async fn remove_machine(&self, machine: &str) -> Result<()>;
+    /// A new boot disk from the point's.
+    async fn boot_disk(&self, point: &str) -> Result<String>;
+    async fn remove_disk(&self, disk: &str) -> Result<()>;
+    /// Makes a machine that carries on from the point, and waits until it runs.
+    async fn carry_on(&self, point: &str, disk: &str, like: &Member, group: &str)
+    -> Result<String>;
+}
+
+/// The control API.
+pub struct Virtax {
+    pub client: Client,
+}
+
+fn arrived(arrival: Arrival, doing: &str) -> Result<String> {
+    match arrival {
+        Arrival::Arrived(machine) => Ok(machine.id.to_string()),
+        Arrival::CalledOff { machine, why, .. } => Err(Failure(format!(
+            "{doing} {} was called off: {why}",
+            machine.id
+        ))),
+        Arrival::Overtaken(machine) => Err(Failure(format!(
+            "{doing} {}: something else was asked of it meanwhile",
+            machine.id
+        ))),
+    }
+}
+
+impl Host for Virtax {
+    async fn members(&self, group: &str) -> Result<Vec<Member>> {
+        let mut members: Vec<Member> = self
+            .client
+            .machines()
+            .list()
+            .await?
+            .into_iter()
+            .filter(|machine| machine.labels.get(GROUP).is_some_and(|of| of == group))
+            .map(|machine| Member {
+                id: machine.id.to_string(),
+                running: machine.phase == Phase::Running,
+                nets: machine.shape.nets().cloned().collect(),
+                blocks: machine
+                    .shape
+                    .blocks()
+                    .map(|block| block.name.clone())
+                    .collect(),
+                name: machine.name,
+            })
+            .collect();
+        members.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(members)
+    }
+
+    async fn pause(&self, machine: &str) -> Result<()> {
+        arrived(
+            self.client.machine(machine).pause().wait().await?,
+            "pausing",
+        )
+        .map(drop)
+    }
+
+    async fn resume(&self, machine: &str) -> Result<()> {
+        arrived(
+            self.client.machine(machine).resume().wait().await?,
+            "resuming",
+        )
+        .map(drop)
+    }
+
+    async fn capture(&self, machine: &str, group: &str) -> Result<String> {
+        let point = self
+            .client
+            .machine(machine)
+            .capture()
+            .label(GROUP, group)
+            .await?;
+        Ok(point.id.to_string())
+    }
+
+    async fn point_ready(&self, point: &str) -> Result<()> {
+        let ready = self.client.point(point).ready().await?;
+        if let PointState::Failed { why } = ready.state {
+            return Err(Failure(format!("point {point} could not be kept: {why}")));
+        }
+        match ready.doubtful {
+            Some(why) => Err(Failure(format!(
+                "point {point} cannot be vouched for: {why}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    async fn remove_point(&self, point: &str) -> Result<()> {
+        self.client.point(point).remove().await?;
+        Ok(())
+    }
+
+    async fn remove_machine(&self, machine: &str) -> Result<()> {
+        let handle = self.client.machine(machine);
+        arrived(handle.stop().force().wait().await?, "stopping")?;
+        handle.remove().disks(RemoveDisks::All).await?;
+        Ok(())
+    }
+
+    async fn boot_disk(&self, point: &str) -> Result<String> {
+        Ok(self.client.point(point).boot_disk().await?.id.to_string())
+    }
+
+    async fn remove_disk(&self, disk: &str) -> Result<()> {
+        self.client.disk(disk).remove().await?;
+        Ok(())
+    }
+
+    async fn carry_on(
+        &self,
+        point: &str,
+        disk: &str,
+        like: &Member,
+        group: &str,
+    ) -> Result<String> {
+        let mut machine = self
+            .client
+            .machines()
+            .create_from_point(point, disk)
+            .name(&like.name)
+            .label(GROUP, group);
+        for net in &like.nets {
+            machine = machine.net(net.clone());
+        }
+        arrived(machine.wait().await?, "starting")
+    }
+}
+
+/// The addresses of a group's machines, by machine name.
+pub fn addresses(members: &[Member]) -> BTreeMap<String, Vec<String>> {
+    let of = |member: &Member| {
+        member
+            .nets
+            .iter()
+            .filter_map(|net| net.address.clone())
+            .collect()
+    };
+    members
+        .iter()
+        .map(|member| (member.name.clone(), of(member)))
+        .collect()
+}
