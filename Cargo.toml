@@ -10,6 +10,8 @@ description = "Copy a running group of virtax machines without cutting its conne
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+tokio = { version = "1", features = ["time"] }
+tokio-stream = "0.1"
 virtax = "=0.1.17"
 
 [dev-dependencies]

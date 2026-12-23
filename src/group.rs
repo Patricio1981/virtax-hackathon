@@ -172,7 +172,7 @@ pub async fn forget(host: &impl Host, frozen: &Frozen) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
     use virtax::Net;
@@ -181,16 +181,16 @@ mod tests {
 
     /// A server that keeps what it has and what it was asked, and fails the calls it is told to.
     #[derive(Default)]
-    struct Fake {
-        machines: RefCell<Vec<Member>>,
+    pub(crate) struct Fake {
+        pub(crate) machines: RefCell<Vec<Member>>,
         points: RefCell<Vec<String>>,
         disks: RefCell<Vec<String>>,
-        asked: RefCell<Vec<String>>,
+        pub(crate) asked: RefCell<Vec<String>>,
         fails: Vec<String>,
     }
 
     impl Fake {
-        fn with_three_nodes() -> Self {
+        pub(crate) fn with_three_nodes() -> Self {
             let node = |n: u8| Member {
                 id: format!("m{n}"),
                 name: format!("node-{n}"),
@@ -204,7 +204,7 @@ mod tests {
             }
         }
 
-        fn failing(mut self, call: &str) -> Self {
+        pub(crate) fn failing(mut self, call: &str) -> Self {
             self.fails.push(call.into());
             self
         }
@@ -279,6 +279,16 @@ mod tests {
         async fn remove_point(&self, point: &str) -> Result<()> {
             self.points.borrow_mut().retain(|have| have != point);
             Ok(())
+        }
+        async fn crash(&self, machine: &str) -> Result<()> {
+            self.ask(format!("crash {machine}")).await
+        }
+        async fn start(&self, machine: &str) -> Result<()> {
+            self.ask(format!("boot {machine}")).await
+        }
+        async fn run(&self, machine: &str, command: &[&str]) -> Result<()> {
+            self.ask(format!("run {machine} {}", command.join(" ")))
+                .await
         }
         async fn remove_machine(&self, machine: &str) -> Result<()> {
             self.ask(format!("remove {machine}")).await?;

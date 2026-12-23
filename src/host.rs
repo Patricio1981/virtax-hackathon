@@ -3,8 +3,10 @@
 //! The copy is written against [`Host`] so that its order and its way back from a failure are tested without a server.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use virtax::{Arrival, Client, Phase, PointState, RemoveDisks};
+use tokio_stream::StreamExt;
+use virtax::{Arrival, Client, Ended, Exec, Phase, PointState, RemoveDisks, Written};
 
 /// The label that says which group a machine is in. Nothing without it is ever touched.
 pub const GROUP: &str = "groupfork.group";
@@ -51,6 +53,11 @@ pub trait Host {
     /// Waits until machines can be made from the point.
     async fn point_ready(&self, point: &str) -> Result<()>;
     async fn remove_point(&self, point: &str) -> Result<()>;
+    /// Ends a machine at once, as a crash does: nothing in it is asked to shut down.
+    async fn crash(&self, machine: &str) -> Result<()>;
+    async fn start(&self, machine: &str) -> Result<()>;
+    /// Runs a command as root inside a machine, and fails unless it exits with 0.
+    async fn run(&self, machine: &str, command: &[&str]) -> Result<()>;
     /// Ends a machine at once and removes it with its disks, which frees its addresses.
     async fn remove_machine(&self, machine: &str) -> Result<()>;
     /// A new boot disk from the point's.
@@ -149,9 +156,45 @@ impl Host for Virtax {
         Ok(())
     }
 
-    async fn remove_machine(&self, machine: &str) -> Result<()> {
+    async fn crash(&self, machine: &str) -> Result<()> {
+        let stopped = self.client.machine(machine).stop().force().wait().await?;
+        arrived(stopped, "stopping").map(drop)
+    }
+
+    async fn start(&self, machine: &str) -> Result<()> {
+        let started = self.client.machine(machine).start().wait().await?;
+        arrived(started, "starting").map(drop)
+    }
+
+    async fn run(&self, machine: &str, command: &[&str]) -> Result<()> {
+        let exec = Exec::new(command.iter().copied())
+            .user("root")
+            .timeout(Duration::from_secs(10));
         let handle = self.client.machine(machine);
-        arrived(handle.stop().force().wait().await?, "stopping")?;
+        let mut written = handle.exec(exec, tokio_stream::empty()).await?;
+        let mut errors = Vec::new();
+        while let Some(next) = written.next().await {
+            match next? {
+                Written::Exited(Ended::Code(0)) => return Ok(()),
+                Written::Exited(ended) => {
+                    let errors = String::from_utf8_lossy(&errors);
+                    let errors = errors.trim();
+                    return Err(Failure(format!(
+                        "{command:?} in {machine} ended with {ended:?}: {errors}"
+                    )));
+                }
+                Written::Errors(bytes) => errors.extend(bytes),
+                _ => {}
+            }
+        }
+        Err(Failure(format!(
+            "{command:?} in {machine} did not say how it ended"
+        )))
+    }
+
+    async fn remove_machine(&self, machine: &str) -> Result<()> {
+        self.crash(machine).await?;
+        let handle = self.client.machine(machine);
         handle.remove().disks(RemoveDisks::All).await?;
         Ok(())
     }
