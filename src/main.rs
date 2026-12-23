@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use groupfork::check::{self, Found};
 use groupfork::demo::{self, Limits};
-use groupfork::group;
+use groupfork::fault::Fault;
+use groupfork::group::{self, Frozen};
 use groupfork::host::{Failure, Host, Result, Virtax};
 use groupfork::ledger::{History, Ledger};
-use groupfork::rqlite::{Database, Leadership, Rqlite};
+use groupfork::rqlite::{Database, Leadership, Mode, Rqlite};
+use groupfork::trial::{Plan, trial};
 use serde::Serialize;
 use virtax::Client;
 
@@ -50,6 +52,25 @@ enum What {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Do one fault to the leader of each copy, with a client writing, and look for lost writes. The originals are removed.
+    Break {
+        /// The faults to try, each on a copy of its own.
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            default_value = "pause,crash,cut"
+        )]
+        faults: Vec<Fault>,
+        /// Write in rqlite's queued mode, which answers before it stores: here a crash is expected to lose writes.
+        #[arg(long)]
+        queued: bool,
+        #[arg(long, default_value_t = 2000)]
+        writes: u64,
+        /// A new folder for the ledgers and the results.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Remove everything that carries the group's name.
     Down,
 }
@@ -80,81 +101,174 @@ async fn led(database: &impl Database, machines: &[String]) -> Result<Leadership
     }
 }
 
-struct Asked {
-    copies: u32,
-    writes: u64,
-    settle: Duration,
-    out: PathBuf,
+/// Prints and keeps one result, on disk before the copy it is about is removed.
+struct Results {
+    file: std::fs::File,
+    path: PathBuf,
 }
 
-async fn check(client: Client, name: &str, asked: Asked) -> Result<bool> {
-    let host = Virtax {
-        client: client.clone(),
-    };
-    let database = Rqlite {
-        client,
-        patience: Duration::from_secs(20),
-    };
-    std::fs::create_dir(&asked.out).map_err(io(&asked.out))?;
-    let path = asked.out.join("ledger.jsonl");
-    let results = asked.out.join("copies.jsonl");
-    let mut results = std::fs::File::create_new(&results).map_err(io(&results))?;
+impl Results {
+    fn create(path: PathBuf) -> Result<Self> {
+        let file = std::fs::File::create_new(&path).map_err(io(&path))?;
+        Ok(Self { file, path })
+    }
 
-    let members = host.members(name).await?;
-    let ids: Vec<String> = members.iter().map(|member| member.id.clone()).collect();
-    let first = ids
-        .first()
-        .ok_or_else(|| Failure(format!("group {name} has no machines; make it with up")))?;
-    led(&database, &ids).await?;
-    database.create_table(first).await?;
-    let mut ledger = Ledger::create(&path).map_err(io(&path))?;
-    check::fill(&database, first, &mut ledger, asked.writes, 8).await?;
-    let history = History::read(&path).map_err(io(&path))?;
-    let was = led(&database, &ids).await?;
-    println!(
-        "{} writes acknowledged; {} leads in term {}",
-        asked.writes, was.leader, was.term
-    );
+    fn add(&mut self, result: &impl Serialize) -> Result<()> {
+        let mut line = serde_json::to_vec(result).map_err(|error| Failure(error.to_string()))?;
+        line.push(b'\n');
+        let written = self.file.write_all(&line);
+        written
+            .and_then(|()| self.file.sync_data())
+            .map_err(io(&self.path))
+    }
+}
 
-    let began = Instant::now();
-    let frozen = group::freeze(&host, name).await?;
-    println!("frozen in {:.1} s", began.elapsed().as_secs_f64());
+/// A group that was filled and frozen, and what is needed to judge copies of it.
+struct Session {
+    host: Virtax,
+    database: Rqlite,
+    out: PathBuf,
+    results: Results,
+    frozen: Frozen,
+    history: History,
+    was: Leadership,
+}
 
-    let mut faithful = 0;
-    for copy in 1..=asked.copies {
-        // The originals the first time, and the copy before this one from then on.
-        group::clear(&host, name).await?;
-        let began = Instant::now();
-        let machines = group::copy(&host, &frozen).await?;
-        let started_in = began.elapsed().as_secs_f64();
-        let found = check::control(&database, &machines, &history, &was, asked.settle).await;
-        let good = found.wrong.is_empty();
-        faithful += u32::from(good);
+impl Session {
+    async fn begin(client: Client, name: &str, writes: u64, out: PathBuf) -> Result<Self> {
+        let host = Virtax {
+            client: client.clone(),
+        };
+        let database = Rqlite {
+            client,
+            patience: Duration::from_secs(20),
+        };
+        std::fs::create_dir(&out).map_err(io(&out))?;
+        let results = Results::create(out.join("copies.jsonl"))?;
+
+        let members = host.members(name).await?;
+        let ids: Vec<String> = members.iter().map(|member| member.id.clone()).collect();
+        let first = ids
+            .first()
+            .ok_or_else(|| Failure(format!("group {name} has no machines; make it with up")))?;
+        led(&database, &ids).await?;
+        database.create_table(first).await?;
+        let path = out.join("ledger.jsonl");
+        let mut ledger = Ledger::create(&path).map_err(io(&path))?;
+        check::fill(&database, first, &mut ledger, writes, 8).await?;
+        let history = History::read(&path).map_err(io(&path))?;
+        let was = led(&database, &ids).await?;
         println!(
-            "copy {copy}: {} (running in {started_in:.1} s)",
-            if good { "faithful" } else { "NOT faithful" }
+            "{writes} writes acknowledged; {} leads in term {}",
+            was.leader, was.term
         );
+
+        let began = Instant::now();
+        let frozen = group::freeze(&host, name).await?;
+        println!("frozen in {:.1} s", began.elapsed().as_secs_f64());
+        Ok(Self {
+            host,
+            database,
+            out,
+            results,
+            frozen,
+            history,
+            was,
+        })
+    }
+
+    /// The next copy, in the place of the originals or of the copy before it, and the seconds it took to run.
+    async fn copy(&self) -> Result<(Vec<String>, f64)> {
+        group::clear(&self.host, &self.frozen.group).await?;
+        let began = Instant::now();
+        let machines = group::copy(&self.host, &self.frozen).await?;
+        Ok((machines, began.elapsed().as_secs_f64()))
+    }
+
+    async fn control(&mut self, copy: u32, settle: Duration) -> Result<bool> {
+        let (machines, started_in) = self.copy().await?;
+        let found =
+            check::control(&self.database, &machines, &self.history, &self.was, settle).await;
+        let faithful = found.wrong.is_empty();
+        let said = if faithful { "faithful" } else { "NOT faithful" };
+        println!("copy {copy}: {said} (running in {started_in:.1} s)");
         for wrong in &found.wrong {
             println!("  {wrong}");
         }
-        // On disk before the copy it is about is removed.
-        let mut line = serde_json::to_vec(&Copy {
+        self.results.add(&Copy {
             copy,
             started_in,
-            faithful: good,
+            faithful,
             found,
-        })
-        .map_err(|error| Failure(error.to_string()))?;
-        line.push(b'\n');
-        results
-            .write_all(&line)
-            .and_then(|()| results.sync_data())
-            .map_err(io(&asked.out))?;
+        })?;
+        Ok(faithful)
     }
-    group::clear(&host, name).await?;
-    group::forget(&host, &frozen).await?;
-    println!("{faithful} of {} copies are faithful", asked.copies);
-    Ok(asked.copies > 0 && faithful == asked.copies)
+
+    async fn fault(&mut self, fault: Fault, mode: Mode) -> Result<bool> {
+        self.copy().await?;
+        let group = self.host.members(&self.frozen.group).await?;
+        let said = serde_json::to_value(fault).map_err(|error| Failure(error.to_string()))?;
+        let said = said.as_str().unwrap_or_default().to_owned();
+        let path = self.out.join(format!("ledger-{said}.jsonl"));
+        let mut ledger = Ledger::create(&path).map_err(io(&path))?;
+        let plan = Plan {
+            fault,
+            mode,
+            before: Duration::from_secs(10),
+            lasts: Duration::from_secs(40),
+            recovery: Duration::from_secs(90),
+            every: Duration::from_millis(50),
+        };
+        let (host, database) = (&self.host, &self.database);
+        let tried = trial(
+            host,
+            database,
+            &group,
+            &self.history,
+            &self.was,
+            &mut ledger,
+            plan,
+        )
+        .await?;
+        let lost = tried.verdict.lost.len();
+        println!(
+            "{said} {}: {lost} of {} promises lost; {} leads in term {}",
+            tried.leader, tried.verdict.promises, tried.led_after.leader, tried.led_after.term
+        );
+        self.results.add(&tried)?;
+        Ok(tried.verdict.kept())
+    }
+
+    async fn end(self) -> Result<()> {
+        group::clear(&self.host, &self.frozen.group).await?;
+        group::forget(&self.host, &self.frozen).await
+    }
+}
+
+async fn check(mut session: Session, copies: u32, settle: Duration) -> Result<bool> {
+    let mut faithful = 0;
+    for copy in 1..=copies {
+        faithful += u32::from(session.control(copy, settle).await?);
+    }
+    session.end().await?;
+    println!("{faithful} of {copies} copies are faithful");
+    Ok(copies > 0 && faithful == copies)
+}
+
+async fn break_it(mut session: Session, faults: &[Fault], mode: Mode) -> Result<bool> {
+    // Without a faithful copy to compare with, a loss could be the copying's own doing.
+    if !session.control(1, Duration::from_secs(30)).await? {
+        session.end().await?;
+        return Err(Failure(
+            "the control copy is not faithful, so no fault was tried".into(),
+        ));
+    }
+    let mut kept = true;
+    for fault in faults {
+        kept &= session.fault(*fault, mode).await?;
+    }
+    session.end().await?;
+    Ok(kept)
 }
 
 async fn run(cli: Cli) -> Result<bool> {
@@ -177,18 +291,18 @@ async fn run(cli: Cli) -> Result<bool> {
             settle,
             out,
         } => {
-            let settle = Duration::from_secs(settle);
-            check(
-                client,
-                &cli.group,
-                Asked {
-                    copies,
-                    writes,
-                    settle,
-                    out,
-                },
-            )
-            .await
+            let session = Session::begin(client, &cli.group, writes, out).await?;
+            check(session, copies, Duration::from_secs(settle)).await
+        }
+        What::Break {
+            faults,
+            queued,
+            writes,
+            out,
+        } => {
+            let mode = if queued { Mode::Queued } else { Mode::Normal };
+            let session = Session::begin(client, &cli.group, writes, out).await?;
+            break_it(session, &faults, mode).await
         }
         What::Down => {
             demo::down(&client, &cli.group).await?;

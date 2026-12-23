@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::host::{Failure, Host, Member, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Fault {
     /// The leader stops for a while and then goes on as if nothing had happened.

@@ -32,10 +32,18 @@ cargo build --release
 target/release/groupfork up                             # three rqlite nodes on a network of their own
 target/release/groupfork check --copies 10 --out run-1  # fill, freeze, and check ten copies
 target/release/groupfork down                           # remove everything it made
+
+target/release/groupfork up
+target/release/groupfork break --out run-2              # pause, crash and cut off the leader, each on a new copy
+target/release/groupfork down
 ```
 
-`check` ends with 0 when every copy is faithful, 1 when one is not, and 2 when it could not be done. `run-1` holds
-`ledger.jsonl`, every write as it was sent and acknowledged, and `copies.jsonl`, what was found in each copy.
+Both use up the group they are given, so each starts with a new one. They end with 0 when every copy is faithful or
+kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds every write as it was sent
+and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
+
+`break --queued` writes in rqlite's queued mode, which answers before it stores. rqlite documents that a crash can lose
+such writes, so losing some there shows that the check finds losses. It is not a bug in rqlite.
 
 Everything groupfork makes carries the label `groupfork.group`, and it touches nothing without it.
 
@@ -49,7 +57,6 @@ Everything groupfork makes carries the label `groupfork.group`, and it touches n
 
 ## Not built yet
 
-- Faults on a copy: pausing, crashing or cutting off the leader. The code is there and not yet joined to the command.
 - Keeping a copy that failed, to look at it later.
 
 ## License

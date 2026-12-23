@@ -7,4 +7,5 @@ pub mod group;
 pub mod host;
 pub mod ledger;
 pub mod rqlite;
+pub mod trial;
 pub mod verdict;

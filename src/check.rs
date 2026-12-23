@@ -17,7 +17,7 @@ use crate::verdict::{Verdict, judge};
 const ASKED: u32 = 5;
 const BETWEEN: Duration = Duration::from_secs(2);
 
-async fn again<T>(mut ask: impl AsyncFnMut() -> Result<T>) -> Result<T> {
+pub(crate) async fn again<T>(mut ask: impl AsyncFnMut() -> Result<T>) -> Result<T> {
     for _ in 1..ASKED {
         if let Ok(answer) = ask().await {
             return Ok(answer);
