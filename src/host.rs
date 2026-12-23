@@ -61,7 +61,7 @@ pub trait Host {
     /// Ends a machine at once and removes it with its disks, which frees its addresses.
     async fn remove_machine(&self, machine: &str) -> Result<()>;
     /// A new boot disk from the point's.
-    async fn boot_disk(&self, point: &str) -> Result<String>;
+    async fn boot_disk(&self, point: &str, group: &str) -> Result<String>;
     async fn remove_disk(&self, disk: &str) -> Result<()>;
     /// Makes a machine that carries on from the point, and waits until it runs.
     async fn carry_on(&self, point: &str, disk: &str, like: &Member, group: &str)
@@ -199,8 +199,13 @@ impl Host for Virtax {
         Ok(())
     }
 
-    async fn boot_disk(&self, point: &str) -> Result<String> {
-        Ok(self.client.point(point).boot_disk().await?.id.to_string())
+    async fn boot_disk(&self, point: &str, group: &str) -> Result<String> {
+        let taken = self.client.point(point).get().await?;
+        let boot = taken
+            .disk("boot")
+            .ok_or_else(|| Failure(format!("point {point} has no boot disk")))?;
+        let copy = self.client.disk(boot).copy().label(GROUP, group);
+        Ok(copy.wait().await?.id.to_string())
     }
 
     async fn remove_disk(&self, disk: &str) -> Result<()> {

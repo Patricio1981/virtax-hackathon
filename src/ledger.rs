@@ -69,6 +69,25 @@ pub struct History {
 }
 
 impl History {
+    /// Adds a write that was sent.
+    pub fn sent(&mut self, id: u64, value: impl Into<String>) {
+        let value = value.into();
+        self.attempts.insert(
+            id,
+            Attempt {
+                value,
+                acknowledged: false,
+            },
+        );
+    }
+
+    /// Marks a write that was sent as acknowledged.
+    pub fn acknowledged(&mut self, id: u64) {
+        if let Some(attempt) = self.attempts.get_mut(&id) {
+            attempt.acknowledged = true;
+        }
+    }
+
     pub fn read(path: &Path) -> io::Result<Self> {
         Self::parse(BufReader::new(File::open(path)?))
     }

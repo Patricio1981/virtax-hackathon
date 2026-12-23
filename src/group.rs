@@ -133,7 +133,7 @@ pub async fn copy(host: &impl Host, frozen: &Frozen) -> Result<Vec<String>> {
         frozen
             .members
             .iter()
-            .map(|member| host.boot_disk(&member.point)),
+            .map(|member| host.boot_disk(&member.point, &frozen.group)),
     )
     .await;
     let made: Vec<String> = disks.iter().flatten().cloned().collect();
@@ -298,7 +298,7 @@ pub(crate) mod tests {
                 .retain(|disk| *disk != format!("d-of-{machine}"));
             Ok(())
         }
-        async fn boot_disk(&self, point: &str) -> Result<String> {
+        async fn boot_disk(&self, point: &str, _: &str) -> Result<String> {
             self.ask(format!("disk {point}")).await?;
             let disk = format!("d-of-c-{point}");
             self.disks.borrow_mut().push(disk.clone());

@@ -1,0 +1,134 @@
+//! The group the tool is shown on: three rqlite nodes on a network of their own.
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use virtax::{Arrival, Bytes, Client, DiskId, Egress, Net, Size};
+
+use crate::group;
+use crate::host::{Failure, GROUP, Result, Virtax};
+
+pub const IMAGE: &str = "docker.io/rqlite/rqlite:10.10.2";
+const NODES: u8 = 3;
+
+/// rqlite's time limits, all three the same. The guest's clock runs on between the pause and the capture, so a leader
+/// that wakes in a copy finds that much time gone: with a lease shorter than that it steps down at once, and the copy
+/// starts with an election the original never had. Long limits can hide bugs that show only with short ones.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits(pub Duration);
+
+/// The first three host addresses of a /24 after the ones networks usually keep for themselves.
+fn nodes(range: &str) -> Result<Vec<(String, Ipv4Addr)>> {
+    let wrong = || Failure(format!("{range} is not an IPv4 block such as 10.77.0.0/24"));
+    let block = range.strip_suffix("/24").ok_or_else(wrong)?;
+    let [a, b, c, 0] = block.parse::<Ipv4Addr>().map_err(|_| wrong())?.octets() else {
+        return Err(wrong());
+    };
+    Ok((1..=NODES)
+        .map(|n| (format!("node-{n}"), Ipv4Addr::new(a, b, c, 10 + n)))
+        .collect())
+}
+
+fn arguments(name: &str, at: Ipv4Addr, all: &[(String, Ipv4Addr)], limits: Limits) -> Vec<String> {
+    let join: Vec<String> = all.iter().map(|(_, at)| format!("{at}:4002")).collect();
+    let limit = format!("{}ms", limits.0.as_millis());
+    vec![
+        format!("-node-id={name}"),
+        format!("-http-adv-addr={at}:4001"),
+        format!("-raft-adv-addr={at}:4002"),
+        format!("-bootstrap-expect={NODES}"),
+        format!("-join={}", join.join(",")),
+        format!("-raft-heartbeat-timeout={limit}"),
+        format!("-raft-election-timeout={limit}"),
+        format!("-raft-leader-lease-timeout={limit}"),
+    ]
+}
+
+/// Makes the group and waits until its machines run. rqlite takes a while longer to choose a leader.
+pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Result<()> {
+    let nodes = nodes(range)?;
+    let network = client
+        .networks()
+        .create()
+        .name(group)
+        .label(GROUP, group)
+        .range(range)
+        .await?;
+    let image = client
+        .disks()
+        .from_image(IMAGE)
+        .label(GROUP, group)
+        .wait()
+        .await?;
+    let made = join_all(nodes.iter().map(async |(name, at)| -> Result<()> {
+        let disk: DiskId = client
+            .disk(&image.id)
+            .copy()
+            .label(GROUP, group)
+            .wait()
+            .await?
+            .id;
+        let net = Net::new("eth0", &network.id)
+            .address(at.to_string())
+            .egress(Egress::Nothing);
+        let machine = client
+            .machines()
+            .create_oci(&disk, Size::new(1, Bytes::mib(256)))
+            .name(name)
+            .label(GROUP, group)
+            .args(arguments(name, *at, &nodes, limits))
+            .net(net);
+        match machine.wait().await? {
+            Arrival::Arrived(_) => Ok(()),
+            other => Err(Failure(format!("{name} did not start: {other:?}"))),
+        }
+    }));
+    made.await.into_iter().collect()
+}
+
+/// Removes everything that carries the group's label: machines, points, disks and networks, in the order that frees
+/// each for the next. What a run that was cut short left behind goes too.
+pub async fn down(client: &Client, group: &str) -> Result<()> {
+    group::clear(
+        &Virtax {
+            client: client.clone(),
+        },
+        group,
+    )
+    .await?;
+    for point in client.points().list().label(GROUP, group).await? {
+        client.point(&point.id).remove().await?;
+    }
+    // The frozen disks of a point go with it, so only the group's own are listed here.
+    for disk in client.disks().list().label(GROUP, group).await? {
+        client.disk(&disk.id).remove().await?;
+    }
+    for network in client.networks().list().label(GROUP, group).await? {
+        client.network(&network.id).remove().await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodes_get_fixed_addresses_and_know_each_other() {
+        let nodes = nodes("10.77.0.0/24").unwrap();
+        assert_eq!(nodes[2], ("node-3".into(), Ipv4Addr::new(10, 77, 0, 13)));
+        let limits = Limits(Duration::from_secs(10));
+        let given = arguments("node-3", nodes[2].1, &nodes, limits);
+        assert!(given.contains(&"-raft-adv-addr=10.77.0.13:4002".into()));
+        assert!(given.contains(&"-join=10.77.0.11:4002,10.77.0.12:4002,10.77.0.13:4002".into()));
+        assert!(given.contains(&"-raft-leader-lease-timeout=10000ms".into()));
+    }
+
+    #[test]
+    fn a_range_that_is_not_a_block_is_refused() {
+        for bad in ["10.77.0.0", "10.77.0.5/24", "10.77.0.0/16", "x/24", ""] {
+            assert!(nodes(bad).is_err(), "{bad}");
+        }
+    }
+}

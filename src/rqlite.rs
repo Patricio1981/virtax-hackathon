@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio_stream::StreamExt;
 use virtax::{Client, TunnelTo};
@@ -14,7 +15,7 @@ use crate::host::{Failure, Result};
 const PORT: u16 = 4001;
 
 /// Who leads, as one node sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Leadership {
     pub leader: String,
     pub term: u64,
@@ -29,48 +30,64 @@ pub enum Mode {
     Queued,
 }
 
-/// One node of the cluster.
-pub struct Node {
+/// What a check asks of the database in a group, one machine at a time.
+#[allow(async_fn_in_trait)]
+pub trait Database {
+    async fn leadership(&self, machine: &str) -> Result<Leadership>;
+    async fn create_table(&self, machine: &str) -> Result<()>;
+    /// Writes a row. An error means only that nothing was promised: the row may be there or not.
+    async fn write(&self, machine: &str, id: u64, value: &str, mode: Mode) -> Result<()>;
+    /// Every row, read through the leader and a majority, whichever machine is asked.
+    async fn rows(&self, machine: &str) -> Result<Vec<(u64, String)>>;
+}
+
+pub struct Rqlite {
     pub client: Client,
-    pub machine: String,
+    /// How long an answer is waited for.
     pub patience: Duration,
 }
 
-impl Node {
-    pub async fn leadership(&self) -> Result<Leadership> {
-        leadership(&self.ask("GET", "/status", None).await?)
+impl Database for Rqlite {
+    async fn leadership(&self, machine: &str) -> Result<Leadership> {
+        leadership(&self.ask(machine, "GET", "/status", None).await?)
     }
 
-    pub async fn create_table(&self) -> Result<()> {
+    async fn create_table(&self, machine: &str) -> Result<()> {
         let table = "CREATE TABLE promises (id INTEGER NOT NULL, value TEXT NOT NULL)";
         let answer = self
-            .ask("POST", "/db/execute", Some(json!([table])))
+            .ask(machine, "POST", "/db/execute", Some(json!([table])))
             .await?;
         written(&answer, Mode::Normal)
     }
 
-    /// Writes a row. An error means only that nothing was promised: the row may be there or not.
-    pub async fn write(&self, id: u64, value: &str, mode: Mode) -> Result<()> {
+    async fn write(&self, machine: &str, id: u64, value: &str, mode: Mode) -> Result<()> {
         let path = match mode {
             Mode::Normal => "/db/execute",
             Mode::Queued => "/db/execute?queue",
         };
         let body = json!([["INSERT INTO promises (id, value) VALUES (?, ?)", id, value]]);
-        written(&self.ask("POST", path, Some(body)).await?, mode)
+        written(&self.ask(machine, "POST", path, Some(body)).await?, mode)
     }
 
-    /// Every row, read through the leader and a majority.
-    pub async fn rows(&self) -> Result<Vec<(u64, String)>> {
+    async fn rows(&self, machine: &str) -> Result<Vec<(u64, String)>> {
         let body = json!(["SELECT id, value FROM promises ORDER BY id"]);
         rows(
             &self
-                .ask("POST", "/db/query?level=strong", Some(body))
+                .ask(machine, "POST", "/db/query?level=strong", Some(body))
                 .await?,
         )
     }
+}
 
-    async fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
-        let asked = self.exchange(request(method, path, body));
+impl Rqlite {
+    async fn ask(
+        &self,
+        machine: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let asked = self.exchange(machine, request(method, path, body));
         let late = |_| {
             let patience = self.patience;
             Failure(format!("{method} {path} was not answered in {patience:?}"))
@@ -82,8 +99,7 @@ impl Node {
         )
     }
 
-    async fn exchange(&self, request: Vec<u8>) -> Result<Vec<u8>> {
-        let machine = self.client.machine(self.machine.as_str());
+    async fn exchange(&self, machine: &str, request: Vec<u8>) -> Result<Vec<u8>> {
         let to = TunnelTo::Port {
             port: PORT,
             address: None,
@@ -91,7 +107,7 @@ impl Node {
         // The sending side stays open: a server that sees it end takes the caller for gone and may
         // drop the request.
         let sent = tokio_stream::once(request).chain(tokio_stream::pending());
-        let mut came = machine.tunnel(to, sent).await?;
+        let mut came = self.client.machine(machine).tunnel(to, sent).await?;
         let mut answer = Vec::new();
         while let Some(bytes) = came.next().await {
             answer.extend(bytes?);
