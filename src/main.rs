@@ -217,7 +217,11 @@ impl Session {
             before: Duration::from_secs(10),
             lasts: Duration::from_secs(40),
             recovery: Duration::from_secs(90),
+            // Enough that rqlite's queue, which it empties every 50 ms, is hardly ever empty.
+            clients: if mode == Mode::Queued { 32 } else { 8 },
+            patience: Duration::from_secs(5),
             every: Duration::from_millis(50),
+            after_failure: Duration::from_millis(500),
         };
         let (host, database) = (&self.host, &self.database);
         let tried = trial(

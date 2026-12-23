@@ -1,8 +1,9 @@
 //! One fault on one copy, with a client writing all along.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use serde::Serialize;
 
 use crate::check::{again, agreed, value};
@@ -21,8 +22,14 @@ pub struct Plan {
     pub lasts: Duration,
     /// How long the group is given to agree on a leader once the fault has ended.
     pub recovery: Duration,
-    /// Between one write and the next.
+    /// How many clients write at once. One alone waits for each answer, so it leaves next to nothing under way for a
+    /// fault to catch.
+    pub clients: usize,
+    /// How long a client waits for an answer before it goes on without one.
+    pub patience: Duration,
+    /// Between one write of a client and its next, and after one that was not acknowledged.
     pub every: Duration,
+    pub after_failure: Duration,
 }
 
 /// What came of a fault.
@@ -38,6 +45,38 @@ pub struct Tried {
     pub sent: u64,
     pub acknowledged: u64,
     pub verdict: Verdict,
+}
+
+/// What the clients of a trial have written between them.
+struct Written<'a> {
+    ledger: &'a mut Ledger,
+    history: History,
+    last: u64,
+    sent: u64,
+    acknowledged: u64,
+}
+
+fn unrecorded(error: std::io::Error) -> Failure {
+    Failure(format!("the ledger cannot be written: {error}"))
+}
+
+impl Written<'_> {
+    /// The next write, recorded before it is sent.
+    fn next(&mut self) -> Result<u64> {
+        self.last += 1;
+        let id = self.last;
+        self.ledger.sent(id, value(id)).map_err(unrecorded)?;
+        self.history.sent(id, value(id));
+        self.sent += 1;
+        Ok(id)
+    }
+
+    fn acknowledge(&mut self, id: u64) -> Result<()> {
+        self.ledger.acknowledged(id).map_err(unrecorded)?;
+        self.history.acknowledged(id);
+        self.acknowledged += 1;
+        Ok(())
+    }
 }
 
 /// Does the fault to the leader of a copy, ends it, and looks for every promise: the ones the copy was made with and
@@ -75,34 +114,34 @@ pub async fn trial(
         }
     };
 
-    let mut history = history.clone();
-    let mut counts = (0, 0);
+    let last = history.attempts.keys().next_back().copied().unwrap_or(0);
+    let written = RefCell::new(Written {
+        ledger,
+        history: history.clone(),
+        last,
+        sent: 0,
+        acknowledged: 0,
+    });
     let over = Cell::new(false);
-    let writing = async {
-        let mut id = history.attempts.keys().next_back().copied().unwrap_or(0);
-        for machine in asked.iter().cycle() {
+    // The borrows end before anything is waited for, so the clients never find the ledger taken.
+    let client = async |number: usize| -> Result<()> {
+        for machine in asked.iter().cycle().skip(number) {
             if over.get() {
                 break;
             }
-            id += 1;
-            let recorded =
-                |error: std::io::Error| Failure(format!("the ledger cannot be written: {error}"));
-            ledger.sent(id, value(id)).map_err(recorded)?;
-            history.sent(id, value(id));
-            counts.0 += 1;
-            if database
-                .write(machine, id, &value(id), plan.mode)
-                .await
-                .is_ok()
-            {
-                ledger.acknowledged(id).map_err(recorded)?;
-                history.acknowledged(id);
-                counts.1 += 1;
+            let id = written.borrow_mut().next()?;
+            let text = value(id);
+            let write = database.write(machine, id, &text, plan.mode);
+            if matches!(tokio::time::timeout(plan.patience, write).await, Ok(Ok(()))) {
+                written.borrow_mut().acknowledge(id)?;
+                tokio::time::sleep(plan.every).await;
+            } else {
+                tokio::time::sleep(plan.after_failure).await;
             }
-            tokio::time::sleep(plan.every).await;
         }
         Ok(())
     };
+    let writing = join_all((0..plan.clients).map(client));
     let breaking = async {
         tokio::time::sleep(plan.before).await;
         let done = async {
@@ -114,9 +153,10 @@ pub async fn trial(
         over.set(true);
         done
     };
-    let (written, broken): (Result<()>, Result<()>) = tokio::join!(writing, breaking);
+    let (wrote, broken): (Vec<Result<()>>, Result<()>) = tokio::join!(writing, breaking);
     broken?;
-    written?;
+    wrote.into_iter().collect::<Result<()>>()?;
+    let written = written.into_inner();
 
     let recovered = async {
         loop {
@@ -140,16 +180,14 @@ pub async fn trial(
         queued: plan.mode == Mode::Queued,
         leader: led.leader,
         led_after,
-        sent: counts.0,
-        acknowledged: counts.1,
-        verdict: judge(&history, &rows),
+        sent: written.sent,
+        acknowledged: written.acknowledged,
+        verdict: judge(&written.history, &rows),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
     use crate::group::tests::Fake;
 
@@ -160,6 +198,8 @@ mod tests {
         stored: RefCell<Vec<(u64, String)>>,
         waiting: RefCell<Vec<(u64, String)>>,
         term: u64,
+        /// Answers no write while the leader is paused.
+        hangs: bool,
         /// Forgets one stored row, as a broken database would.
         forgets: Option<u64>,
     }
@@ -171,8 +211,15 @@ mod tests {
                 stored: RefCell::default(),
                 waiting: RefCell::default(),
                 term: 2,
+                hangs: false,
                 forgets: None,
             }
+        }
+
+        fn paused(&self) -> bool {
+            let asked = self.host.asked.borrow();
+            let last = asked.iter().rev().find(|call| call.ends_with(" m2"));
+            last.is_some_and(|call| call.starts_with("pause"))
         }
 
         fn crashed(&self) -> bool {
@@ -195,6 +242,9 @@ mod tests {
             Ok(())
         }
         async fn write(&self, machine: &str, id: u64, value: &str, mode: Mode) -> Result<()> {
+            if self.hangs && self.paused() {
+                std::future::pending::<()>().await;
+            }
             match mode {
                 Mode::Normal => self.stored.borrow_mut().push((id, value.into())),
                 Mode::Queued if self.crashed() => {
@@ -238,7 +288,10 @@ mod tests {
             before: Duration::from_millis(5_050),
             lasts: Duration::from_secs(40),
             recovery: Duration::from_secs(60),
+            clients: 3,
+            patience: Duration::from_secs(5),
             every: Duration::from_millis(100),
+            after_failure: Duration::from_millis(500),
         };
         let mut history = History::default();
         history.sent(1, value(1));
@@ -264,6 +317,25 @@ mod tests {
             );
             assert_eq!(tried.verdict.promises as u64, tried.acknowledged + 1);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clients_go_on_writing_while_no_answer_comes() {
+        let host = Fake::with_three_nodes();
+        let mut cluster = Cluster::over(&host);
+        cluster.hangs = true;
+        let tried = run(&host, &cluster, Fault::Pause, Mode::Normal)
+            .await
+            .unwrap();
+        let unanswered = tried.sent - tried.acknowledged;
+        assert!(
+            (18..=24).contains(&unanswered),
+            "three clients, 40 s, 5.5 s each: {unanswered}"
+        );
+        assert!(
+            tried.verdict.kept(),
+            "what was not answered promised nothing"
+        );
     }
 
     #[tokio::test(start_paused = true)]
