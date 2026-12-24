@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_stream::StreamExt;
 use virtax::{Client, TunnelTo};
@@ -15,7 +15,7 @@ use crate::host::{Failure, Result};
 const PORT: u16 = 4001;
 
 /// Who leads, as one node sees it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leadership {
     pub leader: String,
     pub term: u64,

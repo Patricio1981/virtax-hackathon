@@ -5,6 +5,7 @@ pub mod demo;
 pub mod fault;
 pub mod group;
 pub mod host;
+pub mod kept;
 pub mod ledger;
 pub mod rqlite;
 pub mod trial;

@@ -9,9 +9,11 @@ use groupfork::demo::{self, Limits};
 use groupfork::fault::Fault;
 use groupfork::group::{self, Frozen};
 use groupfork::host::{Failure, Host, Result, Virtax};
+use groupfork::kept::Kept;
 use groupfork::ledger::{History, Ledger};
 use groupfork::rqlite::{Database, Leadership, Mode, Rqlite};
-use groupfork::trial::{Plan, trial};
+use groupfork::trial::{Plan, Tried, trial};
+use groupfork::verdict::judge;
 use serde::Serialize;
 use virtax::Client;
 
@@ -71,7 +73,12 @@ enum What {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Remove everything that carries the group's name.
+    /// Start a copy that `break` kept, and look at its rows again. It takes the place of the machines the group has now.
+    Open {
+        /// The file `break` wrote about it, with the ledgers beside it.
+        kept: PathBuf,
+    },
+    /// Remove everything that carries the group's name, the copies that were kept too.
     Down,
 }
 
@@ -240,7 +247,35 @@ impl Session {
             tried.leader, tried.verdict.promises, tried.led_after.leader, tried.led_after.term
         );
         self.results.add(&tried)?;
-        Ok(tried.verdict.kept())
+        let kept = tried.verdict.kept();
+        if !kept {
+            // The finding stands without the copy, so failing to keep it does not undo the run.
+            match self.keep(&said, tried).await {
+                Ok(path) => println!(
+                    "  kept: open it again with `groupfork open {}`",
+                    path.display()
+                ),
+                Err(why) => println!("  this copy could not be kept: {why}"),
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Freezes the copy that is running, before the next one takes its place.
+    async fn keep(&self, after: &str, tried: Tried) -> Result<PathBuf> {
+        let frozen = group::freeze(&self.host, &self.frozen.group).await?;
+        let ledgers = vec![
+            "ledger.jsonl".into(),
+            format!("ledger-{after}.jsonl").into(),
+        ];
+        let path = self.out.join(format!("kept-{after}.json"));
+        let written = Kept::new(&frozen, after, tried.led_after, tried.verdict, ledgers)
+            .and_then(|kept| kept.write(&path));
+        if let Err(failure) = written {
+            group::forget(&self.host, &frozen).await?;
+            return Err(failure);
+        }
+        Ok(path)
     }
 
     async fn end(self) -> Result<()> {
@@ -273,6 +308,55 @@ async fn break_it(mut session: Session, faults: &[Fault], mode: Mode) -> Result<
     }
     session.end().await?;
     Ok(kept)
+}
+
+/// Starts a kept copy and judges it again. Answers whether it is still what it was when it was kept.
+async fn open(client: Client, path: &Path) -> Result<bool> {
+    let (kept, history) = Kept::read(path)?;
+    let host = Virtax {
+        client: client.clone(),
+    };
+    let database = Rqlite {
+        client,
+        patience: Duration::from_secs(20),
+    };
+    group::clear(&host, &kept.group).await?;
+    let began = Instant::now();
+    let machines = group::copy(&host, &kept.frozen()).await?;
+    println!(
+        "the copy kept after {} is running again in {:.1} s, as group {}",
+        kept.after,
+        began.elapsed().as_secs_f64(),
+        kept.group
+    );
+    let now = led(&database, &machines).await?;
+    println!("{} leads in term {}", now.leader, now.term);
+    if now != kept.led {
+        println!(
+            "  when it was kept, {} led in term {}",
+            kept.led.leader, kept.led.term
+        );
+    }
+    let first = machines
+        .first()
+        .ok_or_else(|| Failure(format!("{} names no machine", path.display())))?;
+    let verdict = judge(&history, &database.rows(first).await?);
+    println!(
+        "{} of {} promises lost: {:?}",
+        verdict.lost.len(),
+        verdict.promises,
+        verdict.lost
+    );
+    let same = verdict == kept.verdict;
+    println!(
+        "this is {} when it was kept",
+        if same {
+            "what was found"
+        } else {
+            "NOT what was found"
+        }
+    );
+    Ok(same)
 }
 
 async fn run(cli: Cli) -> Result<bool> {
@@ -308,6 +392,7 @@ async fn run(cli: Cli) -> Result<bool> {
             let session = Session::begin(client, &cli.group, writes, out).await?;
             break_it(session, &faults, mode).await
         }
+        What::Open { kept } => open(client, &kept).await,
         What::Down => {
             demo::down(&client, &cli.group).await?;
             println!("nothing of group {} is left", cli.group);

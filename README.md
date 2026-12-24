@@ -8,7 +8,7 @@ one after another and the copies disagree about what was said, or find their con
 original never had. groupfork freezes the whole group, and every copy wakes up in the middle of the same conversation.
 From there the same instant can be tried again and again.
 
-> Work in progress for the virtax Holiday Hackathon. What is not built yet is listed at the end.
+> Work in progress for the virtax Holiday Hackathon. The numbers of the runs are still to come.
 
 ## How it works
 
@@ -42,6 +42,15 @@ Both use up the group they are given, so each starts with a new one. They end wi
 kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds every write as it was sent
 and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
 
+When a copy breaks a promise, `break` freezes it before the next one takes its place, and says how to get it back:
+
+```sh
+target/release/groupfork open run-2/kept-crash.json     # the same broken copy, running again
+```
+
+`open` reads its rows again and ends with 0 when they show what was found the first time. The copy goes on running, to be
+looked at with `vx`, and can be opened as often as you like until `down` removes everything.
+
 `break --queued` writes in rqlite's queued mode, which answers before it stores. rqlite documents that a crash can lose
 such writes, so losing some there shows that the check finds losses. It is not a bug in rqlite.
 
@@ -54,10 +63,6 @@ Everything groupfork makes carries the label `groupfork.group`, and it touches n
   bugs that show only with short ones.
 - **A write that was not acknowledged is neither kept nor lost.** It is counted apart and never reported as a loss.
 - Machines with disks besides the boot disk are refused, not copied in part.
-
-## Not built yet
-
-- Keeping a copy that failed, to look at it later.
 
 ## License
 
