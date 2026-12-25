@@ -9,7 +9,7 @@ use groupfork::demo::{self, Limits};
 use groupfork::fault::Fault;
 use groupfork::group::{self, Frozen};
 use groupfork::host::{Failure, Host, Result, Virtax};
-use groupfork::kept::Kept;
+use groupfork::kept::{Finding, Kept};
 use groupfork::ledger::{History, Ledger};
 use groupfork::rqlite::{Database, Leadership, Mode, Rqlite};
 use groupfork::trial::{Plan, Tried, trial};
@@ -76,9 +76,16 @@ enum What {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Start a copy that `break` kept, and look at its rows again. It takes the place of the machines the group has now.
+    /// Freeze a group of any machines at one instant and let it run on. `open` starts copies of that instant.
+    Freeze {
+        /// The new file that says how to start them.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Start a copy of a group that `freeze` or `break` kept, in the place of the machines the group has now, which are
+    /// removed. One that `break` kept is judged again.
     Open {
-        /// The file `break` wrote about it, with the ledgers beside it.
+        /// The file that was written about it. The ledgers of a `break` have to be beside it.
         kept: PathBuf,
     },
     /// Remove everything that carries the group's name, the copies that were kept too.
@@ -286,8 +293,13 @@ impl Session {
             format!("ledger-{after}.jsonl").into(),
         ];
         let path = self.out.join(format!("kept-{after}.json"));
-        let written = Kept::new(&frozen, after, tried.led_after, tried.verdict, ledgers)
-            .and_then(|kept| kept.write(&path));
+        let finding = Finding {
+            after: after.to_owned(),
+            led: tried.led_after,
+            verdict: tried.verdict,
+            ledgers,
+        };
+        let written = Kept::new(&frozen, Some(finding)).and_then(|kept| kept.write(&path));
         if let Err(failure) = written {
             group::forget(&self.host, &frozen).await?;
             return Err(failure);
@@ -327,7 +339,31 @@ async fn break_it(mut session: Session, faults: &[Fault], mode: Mode) -> Result<
     Ok(kept)
 }
 
-/// Starts a kept copy and judges it again. Answers whether it is still what it was when it was kept.
+/// Freezes a group into a file, and lets it run on whether or not that worked.
+async fn freeze(client: Client, group: &str, path: &Path) -> Result<bool> {
+    if path.exists() {
+        return Err(Failure(format!("{} is there already", path.display())));
+    }
+    let host = Virtax { client };
+    let began = Instant::now();
+    let frozen = group::freeze(&host, group).await?;
+    let resumed = group::resume(&host, &frozen).await;
+    println!(
+        "{} machines frozen at one instant; they were held for {:.1} s",
+        frozen.members.len(),
+        began.elapsed().as_secs_f64()
+    );
+    let written = Kept::new(&frozen, None).and_then(|kept| kept.write(path));
+    if let Err(failure) = written {
+        group::forget(&host, &frozen).await?;
+        return Err(failure);
+    }
+    println!("start a copy with `groupfork open {}`", path.display());
+    resumed.map(|()| true)
+}
+
+/// Starts a kept group. One that a fault was tried on is judged again, and the answer is whether it is still what it
+/// was when it was kept.
 async fn open(client: Client, path: &Path) -> Result<bool> {
     let (kept, history) = Kept::read(path)?;
     let host = Virtax {
@@ -341,11 +377,13 @@ async fn open(client: Client, path: &Path) -> Result<bool> {
     let began = Instant::now();
     let machines = group::copy(&host, &kept.frozen()).await?;
     println!(
-        "the copy kept after {} is running again in {:.1} s, as group {}",
-        kept.after,
+        "a copy is running in {:.1} s, as group {}",
         began.elapsed().as_secs_f64(),
         kept.group
     );
+    let Some(finding) = kept.finding else {
+        return Ok(true);
+    };
     let first = machines
         .first()
         .ok_or_else(|| Failure(format!("{} names no machine", path.display())))?;
@@ -366,11 +404,17 @@ async fn open(client: Client, path: &Path) -> Result<bool> {
             None
         }
     };
-    match &kept.led {
-        Some(was) => println!("when it was kept, {} led in term {}", was.leader, was.term),
-        None => println!("when it was kept, it had not recovered"),
+    match &finding.led {
+        Some(was) => println!(
+            "when it was kept after {}, {} led in term {}",
+            finding.after, was.leader, was.term
+        ),
+        None => println!(
+            "when it was kept, it had not recovered from {}",
+            finding.after
+        ),
     }
-    let same = verdict == kept.verdict;
+    let same = verdict == finding.verdict;
     println!(
         "this is {} when it was kept",
         if same {
@@ -417,6 +461,7 @@ async fn run(cli: Cli) -> Result<bool> {
             let session = Session::begin(client, &cli.group, writes, out).await?;
             break_it(session, &faults, mode).await
         }
+        What::Freeze { out } => freeze(client, &cli.group, &out).await,
         What::Open { kept } => open(client, &kept).await,
         What::Down => {
             demo::down(&client, &cli.group).await?;

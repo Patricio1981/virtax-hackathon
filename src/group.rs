@@ -112,6 +112,12 @@ pub async fn freeze(host: &impl Host, group: &str) -> Result<Frozen> {
     })
 }
 
+/// Lets the machines that a [freeze] left paused run again.
+pub async fn resume(host: &impl Host, frozen: &Frozen) -> Result<()> {
+    let members = frozen.members.iter();
+    all(join_all(members.map(|member| host.resume(&member.was.id))).await).map(drop)
+}
+
 /// Removes every machine that is in the group now, so that its addresses are free.
 pub async fn clear(host: &impl Host, group: &str) -> Result<()> {
     let members = host.members(group).await?;
@@ -331,6 +337,21 @@ pub(crate) mod tests {
         for member in &frozen.members {
             assert_eq!(member.point, format!("p-{}", member.was.id));
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_frozen_group_can_run_on() {
+        let host = Fake::with_three_nodes();
+        let frozen = freeze(&host, "g").await.unwrap();
+        assert!(
+            host.machines
+                .borrow()
+                .iter()
+                .all(|machine| !machine.running)
+        );
+        resume(&host, &frozen).await.unwrap();
+        assert!(host.all_running());
+        assert_eq!(host.points.borrow().len(), 3);
     }
 
     #[tokio::test(flavor = "current_thread")]

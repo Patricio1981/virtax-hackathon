@@ -1,4 +1,5 @@
-//! A copy that broke a promise, kept as a file, so that it can be started again as it was when that was found.
+//! A frozen group, kept as a file, so that copies of it can be started later: a group at an instant that somebody chose,
+//! or a copy that broke a promise, as it was when that was found.
 
 use std::path::{Path, PathBuf};
 
@@ -11,18 +12,25 @@ use crate::ledger::History;
 use crate::rqlite::Leadership;
 use crate::verdict::Verdict;
 
-/// What it takes to start the copy again and to judge it again. The points stay in virtax until the group is removed.
+/// What it takes to start copies of the group. The points stay in virtax until the group is removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub group: String,
-    /// What the copy went through.
+    machines: Vec<Machine>,
+    /// There when the group is a copy that a fault was tried on.
+    pub finding: Option<Finding>,
+}
+
+/// What was found in a copy, and what it takes to judge it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    /// The fault it went through.
     pub after: String,
     /// Who led, and what was wrong, when it was kept. Both are nothing for a group that had not recovered.
     pub led: Option<Leadership>,
     pub verdict: Option<Verdict>,
     /// The files with the writes it was asked for, in order, beside this one.
-    ledgers: Vec<PathBuf>,
-    machines: Vec<Machine>,
+    pub ledgers: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,13 +87,7 @@ impl Way {
 }
 
 impl Kept {
-    pub fn new(
-        frozen: &Frozen,
-        after: &str,
-        led: Option<Leadership>,
-        verdict: Option<Verdict>,
-        ledgers: Vec<PathBuf>,
-    ) -> Result<Self> {
+    pub fn new(frozen: &Frozen, finding: Option<Finding>) -> Result<Self> {
         let machine = |member: &FrozenMember| {
             Ok(Machine {
                 id: member.was.id.clone(),
@@ -96,10 +98,7 @@ impl Kept {
         };
         Ok(Self {
             group: frozen.group.clone(),
-            after: after.to_owned(),
-            led,
-            verdict,
-            ledgers,
+            finding,
             machines: frozen.members.iter().map(machine).collect::<Result<_>>()?,
         })
     }
@@ -130,7 +129,7 @@ impl Kept {
         file.sync_all().map_err(wrong)
     }
 
-    /// Reads a kept copy, and everything that was written to it.
+    /// Reads a kept group, and everything the ledgers say was written to it.
     pub fn read(path: &Path) -> Result<(Self, History)> {
         let wrong =
             |path: &Path, error: std::io::Error| Failure(format!("{}: {error}", path.display()));
@@ -138,7 +137,7 @@ impl Kept {
         let kept: Self =
             serde_json::from_slice(&text).map_err(|error| wrong(path, error.into()))?;
         let mut history = History::default();
-        for ledger in &kept.ledgers {
+        for ledger in kept.finding.iter().flat_map(|finding| &finding.ledgers) {
             let ledger = path.with_file_name(ledger);
             let more = History::read(&ledger).map_err(|error| wrong(&ledger, error))?;
             history.attempts.extend(more.attempts);
@@ -186,9 +185,14 @@ mod tests {
             promises: 2,
             ..Verdict::default()
         };
-        let ledgers = vec!["ledger.jsonl".into(), "ledger-crash.jsonl".into()];
+        let finding = Finding {
+            after: "crash".into(),
+            led: led(),
+            verdict: Some(verdict.clone()),
+            ledgers: vec!["ledger.jsonl".into(), "ledger-crash.jsonl".into()],
+        };
         let path = folder.join("kept-crash.json");
-        let kept = Kept::new(&broken, "crash", led(), Some(verdict), ledgers).unwrap();
+        let kept = Kept::new(&broken, Some(finding)).unwrap();
         kept.write(&path).unwrap();
         assert!(
             kept.write(&path).is_err(),
@@ -200,7 +204,7 @@ mod tests {
         let (read, history) = Kept::read(&path).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(read, kept);
-        assert_eq!(Some(judge(&history, &[(1, "a".into())])), read.verdict);
+        assert_eq!(judge(&history, &[(1, "a".into())]), verdict);
         for _ in 0..2 {
             clear(&host, "g").await.unwrap();
             copy(&host, &read.frozen()).await.unwrap();

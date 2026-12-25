@@ -42,7 +42,8 @@ Both use up the group they are given, so each starts with a new one. They end wi
 kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds every write as it was sent
 and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
 
-When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before the next one takes its place, and says how to get it back:
+When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before the
+next one takes its place, and says how to get it back:
 
 ```sh
 target/release/groupfork open run-2/kept-crash.json     # the same broken copy, running again
@@ -53,6 +54,18 @@ looked at with `vx`, and can be opened as often as you like until `down` removes
 
 `break --queued` writes in rqlite's queued mode, which answers before it stores. rqlite documents that a crash can lose
 such writes, so losing some there shows that the check finds losses. It is not a bug in rqlite.
+
+### Any other group
+
+The copying knows nothing of rqlite. Give machines of your own the label `groupfork.group` with a name, and:
+
+```sh
+target/release/groupfork --group shop freeze --out shop.json  # one instant of all of them; they run on
+target/release/groupfork open shop.json                       # that instant again, as often as you like
+```
+
+`open` starts the copies in the place of the machines the group has then, and **removes those with their disks**. `down`
+removes everything with the label, whoever made it. Every net needs an address, and the boot disk has to be the only one.
 
 Everything groupfork makes carries the label `groupfork.group`, and it touches nothing without it.
 
