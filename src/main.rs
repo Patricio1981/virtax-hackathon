@@ -241,13 +241,22 @@ impl Session {
             plan,
         )
         .await?;
-        let lost = tried.verdict.lost.len();
-        println!(
-            "{said} {}: {lost} of {} promises lost; {} leads in term {}",
-            tried.leader, tried.verdict.promises, tried.led_after.leader, tried.led_after.term
-        );
+        match (&tried.led_after, &tried.verdict) {
+            (Some(now), Some(verdict)) => println!(
+                "{said} {}: {} of {} promises lost; {} leads in term {}",
+                tried.leader,
+                verdict.lost.len(),
+                verdict.promises,
+                now.leader,
+                now.term
+            ),
+            _ => println!(
+                "{said} {}: the group did NOT recover within {:?}, so its rows could not be read",
+                tried.leader, plan.recovery
+            ),
+        }
         self.results.add(&tried)?;
-        let kept = tried.verdict.kept();
+        let kept = tried.kept();
         if !kept {
             // The finding stands without the copy, so failing to keep it does not undo the run.
             match self.keep(&said, tried).await {
@@ -329,24 +338,30 @@ async fn open(client: Client, path: &Path) -> Result<bool> {
         began.elapsed().as_secs_f64(),
         kept.group
     );
-    let now = led(&database, &machines).await?;
-    println!("{} leads in term {}", now.leader, now.term);
-    if now != kept.led {
-        println!(
-            "  when it was kept, {} led in term {}",
-            kept.led.leader, kept.led.term
-        );
-    }
     let first = machines
         .first()
         .ok_or_else(|| Failure(format!("{} names no machine", path.display())))?;
-    let verdict = judge(&history, &database.rows(first).await?);
-    println!(
-        "{} of {} promises lost: {:?}",
-        verdict.lost.len(),
-        verdict.promises,
-        verdict.lost
-    );
+    let verdict = match led(&database, &machines).await {
+        Ok(now) => {
+            println!("{} leads in term {}", now.leader, now.term);
+            let verdict = judge(&history, &database.rows(first).await?);
+            println!(
+                "{} of {} promises lost: {:?}",
+                verdict.lost.len(),
+                verdict.promises,
+                verdict.lost
+            );
+            Some(verdict)
+        }
+        Err(why) => {
+            println!("it has no leader the machines agree on: {why}");
+            None
+        }
+    };
+    match &kept.led {
+        Some(was) => println!("when it was kept, {} led in term {}", was.leader, was.term),
+        None => println!("when it was kept, it had not recovered"),
+    }
     let same = verdict == kept.verdict;
     println!(
         "this is {} when it was kept",

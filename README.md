@@ -42,7 +42,7 @@ Both use up the group they are given, so each starts with a new one. They end wi
 kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds every write as it was sent
 and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
 
-When a copy breaks a promise, `break` freezes it before the next one takes its place, and says how to get it back:
+When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before the next one takes its place, and says how to get it back:
 
 ```sh
 target/release/groupfork open run-2/kept-crash.json     # the same broken copy, running again
@@ -61,6 +61,7 @@ Everything groupfork makes carries the label `groupfork.group`, and it touches n
 - **The demo runs rqlite with 10 s time limits**, not the usual 1 s. A guest's clock runs on between the pause and the
   capture, so a leader with a short lease wakes up in the copy, finds it expired and steps down. Long limits can hide
   bugs that show only with short ones.
+- **A group that does not recover is reported as that**, not as a loss: with no leader its rows cannot be read.
 - **A write that was not acknowledged is neither kept nor lost.** It is counted apart and never reported as a loss.
 - Machines with disks besides the boot disk are refused, not copied in part.
 

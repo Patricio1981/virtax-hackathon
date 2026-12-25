@@ -17,9 +17,9 @@ pub struct Kept {
     pub group: String,
     /// What the copy went through.
     pub after: String,
-    /// Who led, and what was wrong, when it was kept.
-    pub led: Leadership,
-    pub verdict: Verdict,
+    /// Who led, and what was wrong, when it was kept. Both are nothing for a group that had not recovered.
+    pub led: Option<Leadership>,
+    pub verdict: Option<Verdict>,
     /// The files with the writes it was asked for, in order, beside this one.
     ledgers: Vec<PathBuf>,
     machines: Vec<Machine>,
@@ -82,8 +82,8 @@ impl Kept {
     pub fn new(
         frozen: &Frozen,
         after: &str,
-        led: Leadership,
-        verdict: Verdict,
+        led: Option<Leadership>,
+        verdict: Option<Verdict>,
         ledgers: Vec<PathBuf>,
     ) -> Result<Self> {
         let machine = |member: &FrozenMember| {
@@ -156,11 +156,11 @@ mod tests {
     use crate::ledger::Ledger;
     use crate::verdict::judge;
 
-    fn led() -> Leadership {
-        Leadership {
+    fn led() -> Option<Leadership> {
+        Some(Leadership {
             leader: "node-1".into(),
             term: 3,
-        }
+        })
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -188,7 +188,7 @@ mod tests {
         };
         let ledgers = vec!["ledger.jsonl".into(), "ledger-crash.jsonl".into()];
         let path = folder.join("kept-crash.json");
-        let kept = Kept::new(&broken, "crash", led(), verdict, ledgers).unwrap();
+        let kept = Kept::new(&broken, "crash", led(), Some(verdict), ledgers).unwrap();
         kept.write(&path).unwrap();
         assert!(
             kept.write(&path).is_err(),
@@ -200,7 +200,7 @@ mod tests {
         let (read, history) = Kept::read(&path).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(read, kept);
-        assert_eq!(judge(&history, &[(1, "a".into())]), read.verdict);
+        assert_eq!(Some(judge(&history, &[(1, "a".into())])), read.verdict);
         for _ in 0..2 {
             clear(&host, "g").await.unwrap();
             copy(&host, &read.frozen()).await.unwrap();

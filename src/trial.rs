@@ -39,12 +39,20 @@ pub struct Tried {
     pub queued: bool,
     /// The machine the fault was done to.
     pub leader: String,
-    /// Who led once the group had recovered.
-    pub led_after: Leadership,
+    /// Who led once the group had recovered, or nothing when it did not agree on a leader in the time it was given.
+    pub led_after: Option<Leadership>,
     /// Writes sent during the trial, and how many of them were acknowledged. The rest promise nothing.
     pub sent: u64,
     pub acknowledged: u64,
-    pub verdict: Verdict,
+    /// Nothing when the group did not recover: no row can be read from it then, so none can be called lost.
+    pub verdict: Option<Verdict>,
+}
+
+impl Tried {
+    /// Whether the group recovered and kept every promise.
+    pub fn kept(&self) -> bool {
+        self.verdict.as_ref().is_some_and(Verdict::kept)
+    }
 }
 
 /// What the clients of a trial have written between them.
@@ -166,15 +174,14 @@ pub async fn trial(
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     };
-    let led_after = tokio::time::timeout(plan.recovery, recovered)
-        .await
-        .map_err(|_| {
-            Failure(format!(
-                "the group did not agree on a leader within {:?}",
-                plan.recovery
-            ))
-        })?;
-    let rows = again(async || database.rows(&machines[0]).await).await?;
+    let led_after = tokio::time::timeout(plan.recovery, recovered).await.ok();
+    let verdict = match led_after {
+        Some(_) => {
+            let rows = again(async || database.rows(&machines[0]).await).await?;
+            Some(judge(&written.history, &rows))
+        }
+        None => None,
+    };
     Ok(Tried {
         fault: plan.fault,
         queued: plan.mode == Mode::Queued,
@@ -182,7 +189,7 @@ pub async fn trial(
         led_after,
         sent: written.sent,
         acknowledged: written.acknowledged,
-        verdict: judge(&written.history, &rows),
+        verdict,
     })
 }
 
@@ -200,6 +207,8 @@ mod tests {
         term: u64,
         /// Answers no write while the leader is paused.
         hangs: bool,
+        /// Has no leader any more once the one it had crashed.
+        stays_down: bool,
         /// Forgets one stored row, as a broken database would.
         forgets: Option<u64>,
     }
@@ -212,6 +221,7 @@ mod tests {
                 waiting: RefCell::default(),
                 term: 2,
                 hangs: false,
+                stays_down: false,
                 forgets: None,
             }
         }
@@ -233,6 +243,9 @@ mod tests {
 
     impl Database for Cluster<'_> {
         async fn leadership(&self, _: &str) -> Result<Leadership> {
+            if self.stays_down && self.crashed() {
+                return Err(Failure("no leader".into()));
+            }
             Ok(Leadership {
                 leader: "node-2".into(),
                 term: self.term,
@@ -309,13 +322,16 @@ mod tests {
             let tried = run(&host, &Cluster::over(&host), fault, Mode::Normal)
                 .await
                 .unwrap();
-            assert!(tried.verdict.kept(), "{fault:?}");
+            assert!(tried.kept(), "{fault:?}");
             assert!(
                 tried.sent > 400,
                 "the client writes during the fault: {}",
                 tried.sent
             );
-            assert_eq!(tried.verdict.promises as u64, tried.acknowledged + 1);
+            assert_eq!(
+                tried.verdict.unwrap().promises as u64,
+                tried.acknowledged + 1
+            );
         }
     }
 
@@ -332,10 +348,7 @@ mod tests {
             (18..=24).contains(&unanswered),
             "three clients, 40 s, 5.5 s each: {unanswered}"
         );
-        assert!(
-            tried.verdict.kept(),
-            "what was not answered promised nothing"
-        );
+        assert!(tried.kept(), "what was not answered promised nothing");
     }
 
     #[tokio::test(start_paused = true)]
@@ -346,7 +359,7 @@ mod tests {
         let tried = run(&host, &cluster, Fault::Pause, Mode::Normal)
             .await
             .unwrap();
-        assert_eq!(tried.verdict.lost, [77]);
+        assert_eq!(tried.verdict.unwrap().lost, [77]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -355,9 +368,21 @@ mod tests {
         let tried = run(&host, &Cluster::over(&host), Fault::Crash, Mode::Queued)
             .await
             .unwrap();
-        assert!(!tried.verdict.lost.is_empty());
-        assert!(tried.verdict.lost.len() < 4);
         assert!(tried.acknowledged < tried.sent);
+        let lost = tried.verdict.unwrap().lost;
+        assert!((1..4).contains(&lost.len()), "{lost:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_group_that_does_not_recover_is_a_finding_and_no_loss_is_claimed() {
+        let host = Fake::with_three_nodes();
+        let mut cluster = Cluster::over(&host);
+        cluster.stays_down = true;
+        let tried = run(&host, &cluster, Fault::Crash, Mode::Normal)
+            .await
+            .unwrap();
+        assert!(!tried.kept());
+        assert_eq!((tried.led_after, tried.verdict), (None, None));
     }
 
     #[tokio::test(start_paused = true)]
