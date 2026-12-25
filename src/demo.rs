@@ -12,11 +12,16 @@ use crate::host::{Failure, GROUP, Result, Virtax};
 pub const IMAGE: &str = "docker.io/rqlite/rqlite:10.10.2";
 const NODES: u8 = 3;
 
-/// rqlite's time limits, all three the same. The guest's clock runs on between the pause and the capture, so a leader
+/// rqlite's time limits. The guest's clock runs on between the pause and the capture, so a leader
 /// that wakes in a copy finds that much time gone: with a lease shorter than that it steps down at once, and the copy
 /// starts with an election the original never had. Long limits can hide bugs that show only with short ones.
 #[derive(Debug, Clone, Copy)]
-pub struct Limits(pub Duration);
+pub struct Limits {
+    /// How long a node goes without hearing from its leader before it asks for an election.
+    pub silence: Duration,
+    /// How long a leader goes on leading without hearing from a majority. No longer than `silence`.
+    pub lease: Duration,
+}
 
 /// The first three host addresses of a /24 after the ones networks usually keep for themselves.
 fn nodes(range: &str) -> Result<Vec<(String, Ipv4Addr)>> {
@@ -32,22 +37,28 @@ fn nodes(range: &str) -> Result<Vec<(String, Ipv4Addr)>> {
 
 fn arguments(name: &str, at: Ipv4Addr, all: &[(String, Ipv4Addr)], limits: Limits) -> Vec<String> {
     let join: Vec<String> = all.iter().map(|(_, at)| format!("{at}:4002")).collect();
-    let limit = format!("{}ms", limits.0.as_millis());
+    let silence = format!("{}ms", limits.silence.as_millis());
+    let lease = format!("{}ms", limits.lease.as_millis());
     vec![
         format!("-node-id={name}"),
         format!("-http-adv-addr={at}:4001"),
         format!("-raft-adv-addr={at}:4002"),
         format!("-bootstrap-expect={NODES}"),
         format!("-join={}", join.join(",")),
-        format!("-raft-heartbeat-timeout={limit}"),
-        format!("-raft-election-timeout={limit}"),
-        format!("-raft-leader-lease-timeout={limit}"),
+        format!("-raft-heartbeat-timeout={silence}"),
+        format!("-raft-election-timeout={silence}"),
+        format!("-raft-leader-lease-timeout={lease}"),
     ]
 }
 
 /// Makes the group and waits until its machines run. rqlite takes a while longer to choose a leader.
 pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Result<()> {
     let nodes = nodes(range)?;
+    if limits.lease.is_zero() || limits.lease > limits.silence {
+        return Err(Failure(
+            "the leader lease has to be over 0 and no longer than the other limits".into(),
+        ));
+    }
     let network = client
         .networks()
         .create()
@@ -118,11 +129,15 @@ mod tests {
     fn nodes_get_fixed_addresses_and_know_each_other() {
         let nodes = nodes("10.77.0.0/24").unwrap();
         assert_eq!(nodes[2], ("node-3".into(), Ipv4Addr::new(10, 77, 0, 13)));
-        let limits = Limits(Duration::from_secs(10));
+        let limits = Limits {
+            silence: Duration::from_secs(1),
+            lease: Duration::from_millis(500),
+        };
         let given = arguments("node-3", nodes[2].1, &nodes, limits);
         assert!(given.contains(&"-raft-adv-addr=10.77.0.13:4002".into()));
         assert!(given.contains(&"-join=10.77.0.11:4002,10.77.0.12:4002,10.77.0.13:4002".into()));
-        assert!(given.contains(&"-raft-leader-lease-timeout=10000ms".into()));
+        assert!(given.contains(&"-raft-heartbeat-timeout=1000ms".into()));
+        assert!(given.contains(&"-raft-leader-lease-timeout=500ms".into()));
     }
 
     #[test]

@@ -8,7 +8,7 @@ one after another and the copies disagree about what was said, or find their con
 original never had. groupfork freezes the whole group, and every copy wakes up in the middle of the same conversation.
 From there the same instant can be tried again and again.
 
-> Work in progress for the virtax Holiday Hackathon. The numbers of the runs are still to come.
+> Made for the virtax Holiday Hackathon.
 
 ## How it works
 
@@ -56,11 +56,36 @@ such writes, so losing some there shows that the check finds losses. It is not a
 
 Everything groupfork makes carries the label `groupfork.group`, and it touches nothing without it.
 
+## Results
+
+One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 December 2026.
+
+| Copies with no fault | Faithful | Running again in (median) |
+| --- | --- | --- |
+| Time limits of 10 s | 30 of 30 | 3.2 s |
+| Time limits of 5 s | 5 of 5 | 2.8 s |
+| Time limits of 2 s | 5 of 5 | 3.1 s |
+
+Each was made from a group of 2,000 acknowledged writes and read through all three nodes: same leader, same term, no
+write lost. The copies at 5 s and 2 s were watched for 10 s each, the others for 30 s.
+
+| Fault, on a copy of its own | Acknowledged writes | Lost |
+| --- | --- | --- |
+| Leader paused for 40 s | 2,677 | 0 |
+| Leader crashed | 2,871 | 0 |
+| Leader cut off for 40 s | 2,305 | 0 |
+| Leader crashed, queued writes, four runs | 2,959 / 3,092 / 3,059 / 3,117 | 16 / 6 / 10 / 4 |
+
+The last row is the one rqlite documents, and it shows that a real loss is found. The first of those four copies was
+opened again twice, and showed the same 16 writes missing both times. The other faults were tried once each: no loss was
+seen, which is not proof that none can happen.
+
 ## What to know before trusting it
 
-- **The demo runs rqlite with 10 s time limits**, not the usual 1 s. A guest's clock runs on between the pause and the
-  capture, so a leader with a short lease wakes up in the copy, finds it expired and steps down. Long limits can hide
-  bugs that show only with short ones.
+- **The demo gives rqlite a longer leader lease than its own.** A guest's clock runs on between the pause and the
+  capture, so a leader with a short lease wakes up in the copy, finds it expired and steps down. `up` sets all three
+  time limits to 10 s; `--limit` and `--lease` set others. Long limits can hide bugs that show only with short ones, so
+  use the shortest that work: see the results.
 - **A group that does not recover is reported as that**, not as a loss: with no leader its rows cannot be read.
 - **A write that was not acknowledged is neither kept nor lost.** It is counted apart and never reported as a loss.
 - Machines with disks besides the boot disk are refused, not copied in part.

@@ -37,9 +37,12 @@ enum What {
         /// The block its addresses are taken from.
         #[arg(long, default_value = "10.77.0.0/24")]
         range: String,
-        /// Seconds for rqlite's heartbeat, election and leader lease limits.
-        #[arg(long, default_value_t = 10)]
-        limit: u64,
+        /// Seconds for rqlite's heartbeat and election limits.
+        #[arg(long, default_value_t = 10.0)]
+        limit: f64,
+        /// Seconds for rqlite's leader lease. The same as the limit when it is not given.
+        #[arg(long)]
+        lease: Option<f64>,
     },
     /// Fill the group with writes, freeze it, and check copy after copy of it. The originals are removed.
     Check {
@@ -94,6 +97,11 @@ struct Copy {
 
 fn io(path: &Path) -> impl Fn(std::io::Error) -> Failure {
     move |error| Failure(format!("{}: {error}", path.display()))
+}
+
+fn seconds(given: f64) -> Result<Duration> {
+    Duration::try_from_secs_f64(given)
+        .map_err(|error| Failure(format!("{given} is not a number of seconds: {error}")))
 }
 
 /// Waits until every machine says the same one leads.
@@ -377,14 +385,16 @@ async fn open(client: Client, path: &Path) -> Result<bool> {
 async fn run(cli: Cli) -> Result<bool> {
     let client = Client::from_env().await?;
     match cli.what {
-        What::Up { range, limit } => {
-            demo::up(
-                &client,
-                &cli.group,
-                &range,
-                Limits(Duration::from_secs(limit)),
-            )
-            .await?;
+        What::Up {
+            range,
+            limit,
+            lease,
+        } => {
+            let limits = Limits {
+                silence: seconds(limit)?,
+                lease: seconds(lease.unwrap_or(limit))?,
+            };
+            demo::up(&client, &cli.group, &range, limits).await?;
             println!("group {} is running", cli.group);
             Ok(true)
         }
