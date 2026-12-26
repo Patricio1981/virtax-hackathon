@@ -38,7 +38,9 @@ target/release/groupfork break --out run-2              # pause, crash and cut o
 target/release/groupfork down
 ```
 
-Both use up the group they are given, so each starts with a new one. They end with 0 when every copy is faithful or
+Name a fault more than once, as in `--faults crash,crash,crash`, to try it that often from the very same instant.
+
+Both use up the group they are given, so each starts with a new one. If a run is cut short, `down` removes what it left. They end with 0 when every copy is faithful or
 kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds every write as it was sent
 and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
 

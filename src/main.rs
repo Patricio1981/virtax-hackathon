@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use groupfork::check::{self, Found};
 use groupfork::demo::{self, Limits};
-use groupfork::fault::Fault;
+use groupfork::fault::{self, Fault};
 use groupfork::group::{self, Frozen};
 use groupfork::host::{Failure, Host, Result, Virtax};
 use groupfork::kept::{Finding, Kept};
@@ -59,7 +59,8 @@ enum What {
     },
     /// Do one fault to the leader of each copy, with a client writing, and look for lost writes. The originals are removed.
     Break {
-        /// The faults to try, each on a copy of its own.
+        /// The faults to try, each on a copy of its own. One named more than once is tried that often, always from the
+        /// same instant.
         #[arg(
             long,
             value_enum,
@@ -226,11 +227,9 @@ impl Session {
         Ok(faithful)
     }
 
-    async fn fault(&mut self, fault: Fault, mode: Mode) -> Result<bool> {
+    async fn fault(&mut self, said: &str, fault: Fault, mode: Mode) -> Result<bool> {
         self.copy().await?;
         let group = self.host.members(&self.frozen.group).await?;
-        let said = serde_json::to_value(fault).map_err(|error| Failure(error.to_string()))?;
-        let said = said.as_str().unwrap_or_default().to_owned();
         let path = self.out.join(format!("ledger-{said}.jsonl"));
         let mut ledger = Ledger::create(&path).map_err(io(&path))?;
         let plan = Plan {
@@ -274,7 +273,7 @@ impl Session {
         let kept = tried.kept();
         if !kept {
             // The finding stands without the copy, so failing to keep it does not undo the run.
-            match self.keep(&said, tried).await {
+            match self.keep(said, tried).await {
                 Ok(path) => println!(
                     "  kept: open it again with `groupfork open {}`",
                     path.display()
@@ -332,8 +331,8 @@ async fn break_it(mut session: Session, faults: &[Fault], mode: Mode) -> Result<
         ));
     }
     let mut kept = true;
-    for fault in faults {
-        kept &= session.fault(*fault, mode).await?;
+    for (said, fault) in fault::names(faults).iter().zip(faults) {
+        kept &= session.fault(said, *fault, mode).await?;
     }
     session.end().await?;
     Ok(kept)

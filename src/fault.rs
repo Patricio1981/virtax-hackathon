@@ -17,6 +17,26 @@ pub enum Fault {
     Cut,
 }
 
+/// A name for each fault of a run: its own, and a number from the second time it is tried on.
+pub fn names(faults: &[Fault]) -> Vec<String> {
+    let name = |fault: &Fault| match fault {
+        Fault::Pause => "pause",
+        Fault::Crash => "crash",
+        Fault::Cut => "cut",
+    };
+    let named = faults.iter().enumerate().map(|(at, fault)| {
+        match faults[..at]
+            .iter()
+            .filter(|before| *before == fault)
+            .count()
+        {
+            0 => name(fault).to_owned(),
+            before => format!("{}-{}", name(fault), before + 1),
+        }
+    });
+    named.collect()
+}
+
 fn others(leader: &str, group: &[Member]) -> Result<Vec<Ipv4Addr>> {
     let others = group.iter().filter(|member| member.id != leader);
     others
@@ -81,6 +101,12 @@ async fn route(host: &impl Host, leader: &str, what: &str, address: Ipv4Addr) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fault_tried_again_gets_a_name_of_its_own() {
+        let faults = [Fault::Crash, Fault::Cut, Fault::Crash, Fault::Crash];
+        assert_eq!(names(&faults), ["crash", "cut", "crash-2", "crash-3"]);
+    }
     use crate::group::tests::Fake;
 
     #[tokio::test]
