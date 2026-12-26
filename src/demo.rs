@@ -7,7 +7,7 @@ use futures_util::future::join_all;
 use virtax::{Arrival, Bytes, Client, DiskId, Egress, Net, Size};
 
 use crate::group;
-use crate::host::{Failure, GROUP, Result, Virtax};
+use crate::host::{Failure, GROUP, Host, Result, Virtax};
 
 pub const IMAGE: &str = "docker.io/rqlite/rqlite:10.10.2";
 const NODES: u8 = 3;
@@ -58,6 +58,16 @@ pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Re
         return Err(Failure(
             "the leader lease has to be over 0 and no longer than the other limits".into(),
         ));
+    }
+    let host = Virtax {
+        client: client.clone(),
+    };
+    let networks = client.networks().list().label(GROUP, group).await?;
+    if !networks.is_empty() || !host.members(group).await?.is_empty() {
+        return Err(Failure(format!(
+            "group {group} is there already; remove it with `groupfork --group {group} down`, or name another with \
+             --group and give it a --range of its own"
+        )));
     }
     let network = client
         .networks()

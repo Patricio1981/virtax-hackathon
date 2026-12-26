@@ -53,6 +53,8 @@ pub trait Host {
     /// Waits until machines can be made from the point.
     async fn point_ready(&self, point: &str) -> Result<()>;
     async fn remove_point(&self, point: &str) -> Result<()>;
+    /// Fails when there is no such network.
+    async fn network_exists(&self, network: &str) -> Result<()>;
     /// Ends a machine at once, as a crash does: nothing in it is asked to shut down.
     async fn crash(&self, machine: &str) -> Result<()>;
     async fn start(&self, machine: &str) -> Result<()>;
@@ -153,6 +155,11 @@ impl Host for Virtax {
 
     async fn remove_point(&self, point: &str) -> Result<()> {
         self.client.point(point).remove().await?;
+        Ok(())
+    }
+
+    async fn network_exists(&self, network: &str) -> Result<()> {
+        self.client.network(network).get().await?;
         Ok(())
     }
 

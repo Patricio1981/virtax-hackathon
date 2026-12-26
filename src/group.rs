@@ -5,6 +5,8 @@
 //! keeps its link up, and with it every open connection. Two machines cannot hold one address, so the originals have to
 //! go before the copies come, and one set of copies has to go before the next.
 
+use std::collections::BTreeSet;
+
 use futures_util::future::join_all;
 
 use crate::host::{Failure, Host, Member, Result};
@@ -165,6 +167,24 @@ pub async fn copy(host: &impl Host, frozen: &Frozen) -> Result<Vec<String>> {
     all(started)
 }
 
+/// Removes the machines the group has now, to make way for a copy.
+///
+/// They go with their disks, for good. So everything the copy is made from is looked for first, and when any of it is
+/// missing the group is left as it is.
+pub async fn make_way(host: &impl Host, frozen: &Frozen) -> Result<()> {
+    let members = frozen.members.iter();
+    let mut there = join_all(members.map(|member| host.point_ready(&member.point))).await;
+    let nets = frozen.members.iter().flat_map(|member| &member.was.nets);
+    let networks: BTreeSet<&str> = nets.map(|net| net.network.as_str()).collect();
+    there.extend(join_all(networks.iter().map(|net| host.network_exists(net))).await);
+    all(there).map_err(|Failure(why)| {
+        Failure(format!(
+            "what the copy is made from is not all there, so nothing was removed: {why}"
+        ))
+    })?;
+    clear(host, &frozen.group).await
+}
+
 /// Removes the points of a frozen group. No more copies can be made of it.
 pub async fn forget(host: &impl Host, frozen: &Frozen) -> Result<()> {
     all(join_all(
@@ -280,7 +300,15 @@ pub(crate) mod tests {
             Ok(point)
         }
         async fn point_ready(&self, point: &str) -> Result<()> {
-            self.ask(format!("ready {point}")).await
+            self.ask(format!("ready {point}")).await?;
+            if self.points.borrow().iter().any(|have| have == point) {
+                Ok(())
+            } else {
+                Err(Failure(format!("no such point {point}")))
+            }
+        }
+        async fn network_exists(&self, network: &str) -> Result<()> {
+            self.ask(format!("network {network}")).await
         }
         async fn remove_point(&self, point: &str) -> Result<()> {
             self.points.borrow_mut().retain(|have| have != point);
@@ -377,6 +405,32 @@ pub(crate) mod tests {
         assert!(host.machines.borrow().is_empty());
         assert!(host.points.borrow().is_empty());
         assert!(host.disks.borrow().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_group_is_not_removed_for_a_copy_that_cannot_be_made() {
+        // The points are gone, as after `down`, and then the network is.
+        for (call, forgotten) in [("", true), ("network net", false)] {
+            let host = Fake::with_three_nodes().failing(call);
+            let frozen = freeze(&host, "g").await.unwrap();
+            resume(&host, &frozen).await.unwrap();
+            if forgotten {
+                forget(&host, &frozen).await.unwrap();
+            }
+            let before = host.members("g").await.unwrap();
+            let Failure(why) = make_way(&host, &frozen).await.unwrap_err();
+            assert!(why.contains("nothing was removed"), "{why}");
+            assert_eq!(host.members("g").await.unwrap(), before);
+            assert!(host.all_running());
+        }
+
+        let host = Fake::with_three_nodes();
+        let frozen = freeze(&host, "g").await.unwrap();
+        for _ in 0..2 {
+            make_way(&host, &frozen).await.unwrap();
+            copy(&host, &frozen).await.unwrap();
+            assert_eq!(host.members("g").await.unwrap().len(), 3);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

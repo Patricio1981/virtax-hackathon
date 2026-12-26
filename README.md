@@ -77,7 +77,8 @@ target/release/groupfork --group shop freeze --out shop.json  # one instant of a
 target/release/groupfork open shop.json                       # that instant again, as often as you like
 ```
 
-`open` starts the copies in the place of the machines the group has then, and **removes those with their disks**. `down`
+`open` starts the copies in the place of the machines the group has then, and **removes those with their disks**, once
+it has seen that what the copies are made from is still there. `down`
 removes everything with the label, whoever made it. Every net needs an address, and the boot disk has to be the only one.
 
 The machines are held until virtax says that their points are ready, about 6 s here: it does not say sooner that the

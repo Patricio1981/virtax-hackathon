@@ -166,15 +166,21 @@ impl Session {
             client,
             patience: Duration::from_secs(20),
         };
-        std::fs::create_dir(&out).map_err(io(&out))?;
-        let results = Results::create(out.join("copies.jsonl"))?;
-
+        if out.exists() {
+            return Err(Failure(format!(
+                "{} is there already; name a new folder with --out",
+                out.display()
+            )));
+        }
         let members = host.members(name).await?;
         let ids: Vec<String> = members.iter().map(|member| member.id.clone()).collect();
         let first = ids
             .first()
             .ok_or_else(|| Failure(format!("group {name} has no machines; make it with up")))?;
         led(&database, &ids).await?;
+        // Made only now, so that a run that could not begin can be tried again as it was.
+        std::fs::create_dir(&out).map_err(io(&out))?;
+        let results = Results::create(out.join("copies.jsonl"))?;
         database.create_table(first).await?;
         let path = out.join("ledger.jsonl");
         let mut ledger = Ledger::create(&path).map_err(io(&path))?;
@@ -372,9 +378,10 @@ async fn open(client: Client, path: &Path) -> Result<bool> {
         client,
         patience: Duration::from_secs(20),
     };
-    group::clear(&host, &kept.group).await?;
+    let frozen = kept.frozen();
+    group::make_way(&host, &frozen).await?;
     let began = Instant::now();
-    let machines = group::copy(&host, &kept.frozen()).await?;
+    let machines = group::copy(&host, &frozen).await?;
     println!(
         "a copy is running in {:.1} s, as group {}",
         began.elapsed().as_secs_f64(),
