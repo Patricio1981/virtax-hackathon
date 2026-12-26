@@ -54,8 +54,9 @@ target/release/groupfork open run-2/kept-crash.json     # the same broken copy, 
 `open` reads its rows again and ends with 0 when they show what was found the first time. The copy goes on running, to be
 looked at with `vx`, and can be opened as often as you like until `down` removes everything.
 
-`break --queued` writes in rqlite's queued mode, which answers before it stores. rqlite documents that a crash can lose
-such writes, so losing some there shows that the check finds losses. It is not a bug in rqlite.
+`break --queued` writes in rqlite's queued mode, which answers before it stores.
+[rqlite documents](https://rqlite.io/docs/api/queued-writes/) "a small risk of data loss in the event that the node
+crashes", so losing some there shows that the check finds losses. It is not a bug in rqlite.
 
 ### Any other group
 
