@@ -70,37 +70,52 @@ target/release/groupfork open shop.json                       # that instant aga
 `open` starts the copies in the place of the machines the group has then, and **removes those with their disks**. `down`
 removes everything with the label, whoever made it. Every net needs an address, and the boot disk has to be the only one.
 
+The machines are held until virtax says that their points are ready, about 6 s here: it does not say sooner that the
+instant was taken, and a machine that ran on before could put two instants in one copy. The originals feel that pause.
+rqlite with 2 s limits held an election after it, while the copies, which carry on from before it, did not.
+
 Everything groupfork makes carries the label `groupfork.group`, and it touches nothing without it.
 
 ## Results
 
-One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 December 2026.
+One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 and 26 December 2026.
 
-| Copies with no fault | Faithful | Running again in (median) |
+**Copies with no fault**, by rqlite's time limits (heartbeat, election and leader lease):
+
+| Limits | Faithful | Running again in (median) |
 | --- | --- | --- |
-| Time limits of 10 s | 30 of 30 | 3.2 s |
-| Time limits of 5 s | 5 of 5 | 2.8 s |
-| Time limits of 2 s | 5 of 5 | 3.1 s |
+| 10 s | 30 of 30 | 3.2 s |
+| 5 s | 5 of 5 | 2.8 s |
+| 2 s | 35 of 35 | 2.9 s |
+| 1 s | 1 of 5 | 3.3 s |
+| 1 s, with a lease of 0.5 s | 2 of 5 | 2.8 s |
 
-Each was made from a group of 2,000 acknowledged writes and read through all three nodes: same leader, same term, no
-write lost. The copies at 5 s and 2 s were watched for 10 s each, the others for 30 s.
+Faithful means the same leader in the same term, and each of 2,001 acknowledged writes there, read through all three
+nodes. The copies at 10 s were watched for 30 s each, the others for 10 s. The copies that failed at 1 s had held an
+election; no write was lost or changed in them either. 1 s is what rqlite uses unless it is told otherwise, so **a group
+with rqlite's own limits is not copied faithfully**: this is the main limit of the method.
 
-| Fault, on a copy of its own | Acknowledged writes | Lost |
+**Faults on the leader**, each on a copy of its own:
+
+| Fault | Times | Acknowledged writes lost |
 | --- | --- | --- |
-| Leader paused for 40 s | 2,677 | 0 |
-| Leader crashed | 2,871 | 0 |
-| Leader cut off for 40 s | 2,305 | 0 |
-| Leader crashed, queued writes, four runs | 2,959 / 3,092 / 3,059 / 3,117 | 16 / 6 / 10 / 4 |
+| Paused for 40 s | 3 | 0, 0, 0 |
+| Crashed, started again after 40 s | 3 | 0, 0, 0 |
+| Cut off for 40 s | 3 | 0, 0, 0 |
+| Crashed, with queued writes | 9 | 16, 6, 10, 4, 4, 0, 6, 0, 4 |
 
-The last row is the one rqlite documents, and it shows that a real loss is found. The first of those four copies was
-opened again twice, and showed the same 16 writes missing both times. The other faults were tried once each: no loss was
-seen, which is not proof that none can happen.
+Each trial had 2,300 to 3,150 acknowledged writes to look for. The last row is the loss that rqlite documents, and it
+shows that a real loss is found. Two of the copies that lost writes were opened again, one of them twice, and showed the
+same writes missing every time. No loss in three trials is not proof that none can happen.
+
+**A group that is not rqlite**: two busybox machines with one TCP connection between them, counting messages. Frozen with
+`freeze` and opened twice, the count went on from the frozen instant each time, over the same connection.
 
 ## What to know before trusting it
 
 - **The demo gives rqlite a longer leader lease than its own.** A guest's clock runs on between the pause and the
   capture, so a leader with a short lease wakes up in the copy, finds it expired and steps down. `up` sets all three
-  time limits to 10 s; `--limit` and `--lease` set others. Long limits can hide bugs that show only with short ones, so
+  time limits to 2 s; `--limit` and `--lease` set others. Long limits can hide bugs that show only with short ones, so
   use the shortest that work: see the results.
 - **A group that does not recover is reported as that**, not as a loss: with no leader its rows cannot be read.
 - **A write that was not acknowledged is neither kept nor lost.** It is counted apart and never reported as a loss.

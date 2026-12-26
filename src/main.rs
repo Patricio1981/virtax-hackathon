@@ -38,7 +38,7 @@ enum What {
         #[arg(long, default_value = "10.77.0.0/24")]
         range: String,
         /// Seconds for rqlite's heartbeat and election limits.
-        #[arg(long, default_value_t = 10.0)]
+        #[arg(long, default_value_t = 2.0)]
         limit: f64,
         /// Seconds for rqlite's leader lease. The same as the limit when it is not given.
         #[arg(long)]
