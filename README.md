@@ -25,7 +25,17 @@ removed: part of a group is not a copy of it.
 
 ## Run it
 
-You need a virtax server, `VIRTAX_API` and `VIRTAX_API_KEY` as `vx` reads them, and Rust 1.100 or later.
+You need:
+
+- **A virtax cluster**; one server is enough. [Install a cluster](https://docs.virtax.dev/setup/install) says how.
+- **Its address and an API key** in the environment. The installer keeps the operator's key in `.virtax-state/api-key`,
+  beside the file that describes the cluster.
+- **Rust 1.100 or later** and a C toolchain to link with: on Ubuntu, `sudo apt-get install build-essential`.
+
+```sh
+export VIRTAX_API=https://api.example.com
+export VIRTAX_API_KEY="$(cat .virtax-state/api-key)"
+```
 
 ```sh
 cargo build --release
@@ -99,14 +109,14 @@ with rqlite's own limits is not copied faithfully**: this is the main limit of t
 
 | Fault | Times | Acknowledged writes lost |
 | --- | --- | --- |
-| Paused for 40 s | 3 | 0, 0, 0 |
-| Crashed, started again after 40 s | 3 | 0, 0, 0 |
-| Cut off for 40 s | 3 | 0, 0, 0 |
-| Crashed, with queued writes | 9 | 16, 6, 10, 4, 4, 0, 6, 0, 4 |
+| Paused for 40 s | 4 | 0, 0, 0, 0 |
+| Crashed, started again after 40 s | 4 | 0, 0, 0, 0 |
+| Cut off for 40 s | 4 | 0, 0, 0, 0 |
+| Crashed, with queued writes | 10 | 16, 6, 10, 4, 4, 0, 6, 0, 4, 1 |
 
-Each trial had 2,300 to 3,150 acknowledged writes to look for. The last row is the loss that rqlite documents, and it
-shows that a real loss is found. Two of the copies that lost writes were opened again, one of them twice, and showed the
-same writes missing every time. No loss in three trials is not proof that none can happen.
+Each trial had 2,300 to 3,170 acknowledged writes to look for. The last row is the loss that rqlite documents, and it
+shows that a real loss is found. Three of the copies that lost writes were opened again, one of them twice, and showed the
+same writes missing every time. No loss in four trials is not proof that none can happen.
 
 **A group that is not rqlite**: two busybox machines with one TCP connection between them, counting messages. Frozen with
 `freeze` and opened twice, the count went on from the frozen instant each time, over the same connection.
