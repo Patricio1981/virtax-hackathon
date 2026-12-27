@@ -5,9 +5,9 @@
 //! keeps its link up, and with it every open connection. Two machines cannot hold one address, so the originals have to
 //! go before the copies come, and one set of copies has to go before the next.
 
-use std::collections::BTreeSet;
-
 use futures_util::future::join_all;
+
+use virtax::Egress;
 
 use crate::host::{Failure, Host, Member, Result};
 
@@ -25,7 +25,7 @@ pub struct FrozenMember {
 }
 
 /// Answers what every step gave, or all the failures of the ones that failed.
-fn all<T>(answers: Vec<Result<T>>) -> Result<Vec<T>> {
+pub(crate) fn all<T>(answers: Vec<Result<T>>) -> Result<Vec<T>> {
     let mut good = Vec::new();
     let mut bad = Vec::new();
     for answer in answers {
@@ -42,7 +42,7 @@ fn all<T>(answers: Vec<Result<T>>) -> Result<Vec<T>> {
 }
 
 /// Adds what went wrong while putting things back to the failure that made it necessary.
-fn after(failure: Failure, undone: Result<Vec<()>>) -> Failure {
+pub fn after<T>(failure: Failure, undone: Result<T>) -> Failure {
     match undone {
         Ok(_) => failure,
         Err(Failure(more)) => Failure(format!("{failure}; and while putting it back: {more}")),
@@ -66,6 +66,12 @@ fn fit(group: &str, members: &[Member]) -> Result<()> {
         if member.nets.iter().any(|net| net.address.is_none()) {
             return Err(Failure(format!(
                 "{name} has a net without an address to give its copy"
+            )));
+        }
+        let ruled = |net: &virtax::Net| matches!(net.egress, Egress::Rules(_));
+        if member.nets.iter().any(ruled) {
+            return Err(Failure(format!(
+                "{name} has a net with egress rules, which are not copied yet"
             )));
         }
     }
@@ -167,24 +173,6 @@ pub async fn copy(host: &impl Host, frozen: &Frozen) -> Result<Vec<String>> {
     all(started)
 }
 
-/// Removes the machines the group has now, to make way for a copy.
-///
-/// They go with their disks, for good. So everything the copy is made from is looked for first, and when any of it is
-/// missing the group is left as it is.
-pub async fn make_way(host: &impl Host, frozen: &Frozen) -> Result<()> {
-    let members = frozen.members.iter();
-    let mut there = join_all(members.map(|member| host.point_ready(&member.point))).await;
-    let nets = frozen.members.iter().flat_map(|member| &member.was.nets);
-    let networks: BTreeSet<&str> = nets.map(|net| net.network.as_str()).collect();
-    there.extend(join_all(networks.iter().map(|net| host.network_exists(net))).await);
-    all(there).map_err(|Failure(why)| {
-        Failure(format!(
-            "what the copy is made from is not all there, so nothing was removed: {why}"
-        ))
-    })?;
-    clear(host, &frozen.group).await
-}
-
 /// Removes the points of a frozen group. No more copies can be made of it.
 pub async fn forget(host: &impl Host, frozen: &Frozen) -> Result<()> {
     all(join_all(
@@ -200,6 +188,7 @@ pub async fn forget(host: &impl Host, frozen: &Frozen) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
 
     use virtax::Net;
 
@@ -209,6 +198,8 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Fake {
         pub(crate) machines: RefCell<Vec<Member>>,
+        /// A machine of no group.
+        pub(crate) stranger: RefCell<Option<Member>>,
         points: RefCell<Vec<String>>,
         disks: RefCell<Vec<String>>,
         pub(crate) asked: RefCell<Vec<String>>,
@@ -223,6 +214,7 @@ pub(crate) mod tests {
                 running: true,
                 nets: vec![Net::new("eth0", "net").address(format!("10.0.0.{n}"))],
                 blocks: vec!["boot".into()],
+                labels: BTreeMap::from([("role".into(), "db".into())]),
             };
             Self {
                 machines: RefCell::new((1..=3).map(node).collect()),
@@ -233,6 +225,23 @@ pub(crate) mod tests {
         pub(crate) fn failing(mut self, call: &str) -> Self {
             self.fails.push(call.into());
             self
+        }
+
+        /// Nothing fails any more.
+        pub(crate) fn mend(&mut self) {
+            self.fails.clear();
+        }
+
+        /// Refuses an address that a net has already, as the cluster does.
+        fn free(&self, wanted: &[Net]) -> Result<()> {
+            let machines = self.machines.borrow();
+            let stranger = self.stranger.borrow();
+            let all = machines.iter().chain(stranger.iter());
+            let mut held = all.flat_map(|machine| &machine.nets);
+            match held.find(|net| wanted.iter().any(|want| want.address == net.address)) {
+                Some(net) => Err(Failure(format!("{:?} is taken", net.address))),
+                None => Ok(()),
+            }
         }
 
         async fn ask(&self, call: String) -> Result<()> {
@@ -248,14 +257,15 @@ pub(crate) mod tests {
         }
 
         fn set_running(&self, id: &str, running: bool) {
-            for machine in self
-                .machines
-                .borrow_mut()
+            self.change(id, |machine| machine.running = running);
+        }
+
+        fn change(&self, id: &str, change: impl Fn(&mut Member)) {
+            let mut machines = self.machines.borrow_mut();
+            machines
                 .iter_mut()
                 .filter(|machine| machine.id == id)
-            {
-                machine.running = running;
-            }
+                .for_each(change);
         }
 
         fn all_running(&self) -> bool {
@@ -280,8 +290,28 @@ pub(crate) mod tests {
     }
 
     impl Host for Fake {
-        async fn members(&self, _: &str) -> Result<Vec<Member>> {
-            Ok(self.machines.borrow().clone())
+        async fn everyone(&self, _: &str) -> Result<Vec<Member>> {
+            let mut everyone = self.machines.borrow().clone();
+            everyone.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(everyone)
+        }
+        async fn set_labels(&self, machine: &str, labels: &BTreeMap<String, String>) -> Result<()> {
+            let marks = labels.contains_key(crate::host::ASIDE);
+            let what = if marks { "mark" } else { "unmark" };
+            self.ask(format!("{what} {machine}")).await?;
+            self.change(machine, |machine| machine.labels.clone_from(labels));
+            Ok(())
+        }
+        async fn unplug(&self, machine: &str, net: &str) -> Result<()> {
+            self.ask(format!("unplug {machine}")).await?;
+            self.change(machine, |machine| machine.nets.retain(|has| has.name != net));
+            Ok(())
+        }
+        async fn plug(&self, machine: &str, net: &Net) -> Result<()> {
+            self.ask(format!("plug {machine}")).await?;
+            self.free(std::slice::from_ref(net))?;
+            self.change(machine, |machine| machine.nets.push(net.clone()));
+            Ok(())
         }
         async fn pause(&self, machine: &str) -> Result<()> {
             self.ask(format!("pause {machine}")).await?;
@@ -342,8 +372,18 @@ pub(crate) mod tests {
             self.disks.borrow_mut().retain(|have| have != disk);
             Ok(())
         }
-        async fn carry_on(&self, point: &str, _: &str, like: &Member, _: &str) -> Result<String> {
-            let id = format!("c-{point}");
+        async fn carry_on(
+            &self,
+            point: &str,
+            disk: &str,
+            like: &Member,
+            _: &str,
+        ) -> Result<String> {
+            self.free(&like.nets)?;
+            let next = self.asked.borrow().len();
+            let id = format!("c-{point}-{next}");
+            self.remove_disk(disk).await?;
+            self.disks.borrow_mut().push(format!("d-of-{id}"));
             // Made before it starts, as the cluster does: a failed start leaves a machine.
             self.machines.borrow_mut().push(Member {
                 id: id.clone(),
@@ -408,32 +448,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_group_is_not_removed_for_a_copy_that_cannot_be_made() {
-        // The points are gone, as after `down`, and then the network is.
-        for (call, forgotten) in [("", true), ("network net", false)] {
-            let host = Fake::with_three_nodes().failing(call);
-            let frozen = freeze(&host, "g").await.unwrap();
-            resume(&host, &frozen).await.unwrap();
-            if forgotten {
-                forget(&host, &frozen).await.unwrap();
-            }
-            let before = host.members("g").await.unwrap();
-            let Failure(why) = make_way(&host, &frozen).await.unwrap_err();
-            assert!(why.contains("nothing was removed"), "{why}");
-            assert_eq!(host.members("g").await.unwrap(), before);
-            assert!(host.all_running());
-        }
-
-        let host = Fake::with_three_nodes();
-        let frozen = freeze(&host, "g").await.unwrap();
-        for _ in 0..2 {
-            make_way(&host, &frozen).await.unwrap();
-            copy(&host, &frozen).await.unwrap();
-            assert_eq!(host.members("g").await.unwrap().len(), 3);
-        }
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn a_failed_freeze_leaves_the_group_running_and_nothing_behind() {
         for call in ["pause m2", "capture m2", "ready p-m2"] {
             let host = Fake::with_three_nodes().failing(call);
@@ -478,7 +492,9 @@ pub(crate) mod tests {
         let stopped: fn(&mut Member) = |member| member.running = false;
         let second_disk: fn(&mut Member) = |member| member.blocks.push("data".into());
         let no_address: fn(&mut Member) = |member| member.nets[0].address = None;
-        for spoil in [stopped, second_disk, no_address] {
+        let rules: fn(&mut Member) =
+            |member| member.nets[0].egress = Egress::Rules(Vec::new());
+        for spoil in [stopped, second_disk, no_address, rules] {
             let host = Fake::with_three_nodes();
             spoil(&mut host.machines.borrow_mut()[1]);
             assert!(freeze(&host, "g").await.is_err());

@@ -12,6 +12,7 @@ use groupfork::host::{Failure, Host, Result, Virtax};
 use groupfork::kept::{Finding, Kept};
 use groupfork::ledger::{History, Ledger};
 use groupfork::rqlite::{Database, Leadership, Mode, Rqlite};
+use groupfork::swap::{self, Back};
 use groupfork::trial::{Plan, Tried, trial};
 use groupfork::verdict::judge;
 use serde::Serialize;
@@ -23,9 +24,10 @@ use virtax::Client;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// The group: every machine, point, disk and network it is about carries this name as a label.
-    #[arg(long, global = true, default_value = "groupfork-demo")]
-    group: String,
+    /// The group: every machine, point, disk and network it is about carries this name as a label. It is
+    /// groupfork-demo when none is given; `open` takes the one that is in its file.
+    #[arg(long, global = true)]
+    group: Option<String>,
     #[command(subcommand)]
     what: What,
 }
@@ -46,7 +48,7 @@ enum What {
     },
     /// Fill the group with writes, freeze it, and check copy after copy of it. The originals are removed.
     Check {
-        #[arg(long, default_value_t = 5)]
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
         copies: u32,
         #[arg(long, default_value_t = 2000)]
         writes: u64,
@@ -84,11 +86,14 @@ enum What {
         out: PathBuf,
     },
     /// Start a copy of a group that `freeze` or `break` kept, in the place of the machines the group has now, which are
-    /// removed. One that `break` kept is judged again.
+    /// removed once the copy runs. One that `break` kept is judged again.
     Open {
         /// The file that was written about it. The ledgers of a `break` have to be beside it.
         kept: PathBuf,
     },
+    /// End a run that was cut short while a copy took the group's place: the group gets its machines back, or, if the
+    /// copy ran already, they are removed.
+    Back,
     /// Remove everything that carries the group's name, the copies that were kept too.
     Down,
 }
@@ -155,6 +160,8 @@ struct Session {
     frozen: Frozen,
     history: History,
     was: Leadership,
+    /// Whether a copy took the place of the originals already.
+    replaced: bool,
 }
 
 impl Session {
@@ -203,11 +210,26 @@ impl Session {
             frozen,
             history,
             was,
+            replaced: false,
         })
     }
 
     /// The next copy, in the place of the originals or of the copy before it, and the seconds it took to run.
-    async fn copy(&self) -> Result<(Vec<String>, f64)> {
+    async fn copy(&mut self) -> Result<(Vec<String>, f64)> {
+        if !self.replaced {
+            return match swap::replace(&self.host, &self.frozen).await {
+                Ok((machines, took)) => {
+                    self.replaced = true;
+                    Ok((machines, took.as_secs_f64()))
+                }
+                Err(failure) => {
+                    let resumed = group::resume(&self.host, &self.frozen).await;
+                    let forgotten = group::forget(&self.host, &self.frozen).await;
+                    Err(group::after(group::after(failure, resumed), forgotten))
+                }
+            };
+        }
+        // What runs now is a copy, and can be made again.
         group::clear(&self.host, &self.frozen.group).await?;
         let began = Instant::now();
         let machines = group::copy(&self.host, &self.frozen).await?;
@@ -346,31 +368,48 @@ async fn break_it(mut session: Session, faults: &[Fault], mode: Mode) -> Result<
 
 /// Freezes a group into a file, and lets it run on whether or not that worked.
 async fn freeze(client: Client, group: &str, path: &Path) -> Result<bool> {
-    if path.exists() {
-        return Err(Failure(format!("{} is there already", path.display())));
-    }
+    let file = Kept::place(path)?;
     let host = Virtax { client };
     let began = Instant::now();
-    let frozen = group::freeze(&host, group).await?;
-    let resumed = group::resume(&host, &frozen).await;
+    let frozen = match group::freeze(&host, group).await {
+        Ok(frozen) => frozen,
+        Err(failure) => {
+            let removed = std::fs::remove_file(path).map_err(io(path));
+            return Err(group::after(failure, removed));
+        }
+    };
+    if let Err(failure) = group::resume(&host, &frozen).await {
+        let removed = std::fs::remove_file(path).map_err(io(path));
+        let forgotten = group::forget(&host, &frozen).await;
+        let failure = Failure(format!("not every machine runs again: {failure}"));
+        return Err(group::after(group::after(failure, removed), forgotten));
+    }
     println!(
         "{} machines frozen at one instant; they were held for {:.1} s",
         frozen.members.len(),
         began.elapsed().as_secs_f64()
     );
-    let written = Kept::new(&frozen, None).and_then(|kept| kept.write(path));
+    let written = Kept::new(&frozen, None).and_then(|kept| kept.write_to(&file, path));
     if let Err(failure) = written {
-        group::forget(&host, &frozen).await?;
-        return Err(failure);
+        let removed = std::fs::remove_file(path).map_err(io(path));
+        let forgotten = group::forget(&host, &frozen).await;
+        return Err(group::after(group::after(failure, removed), forgotten));
     }
     println!("start a copy with `groupfork open {}`", path.display());
-    resumed.map(|()| true)
+    Ok(true)
 }
 
 /// Starts a kept group. One that a fault was tried on is judged again, and the answer is whether it is still what it
 /// was when it was kept.
-async fn open(client: Client, path: &Path) -> Result<bool> {
+async fn open(client: Client, group: Option<&str>, path: &Path) -> Result<bool> {
     let (kept, history) = Kept::read(path)?;
+    if let Some(group) = group.filter(|group| *group != kept.group) {
+        return Err(Failure(format!(
+            "{} is of group {}, not of {group}; nothing was changed",
+            path.display(),
+            kept.group
+        )));
+    }
     let host = Virtax {
         client: client.clone(),
     };
@@ -378,13 +417,10 @@ async fn open(client: Client, path: &Path) -> Result<bool> {
         client,
         patience: Duration::from_secs(20),
     };
-    let frozen = kept.frozen();
-    group::make_way(&host, &frozen).await?;
-    let began = Instant::now();
-    let machines = group::copy(&host, &frozen).await?;
+    let (machines, took) = swap::replace(&host, &kept.frozen()).await?;
     println!(
         "a copy is running in {:.1} s, as group {}",
-        began.elapsed().as_secs_f64(),
+        took.as_secs_f64(),
         kept.group
     );
     let Some(finding) = kept.finding else {
@@ -432,8 +468,25 @@ async fn open(client: Client, path: &Path) -> Result<bool> {
     Ok(same)
 }
 
+/// Ends a run that was cut short while a copy took the group's place.
+async fn back(client: Client, group: &str) -> Result<bool> {
+    let host = Virtax { client };
+    match swap::back(&host, group).await? {
+        Back::Nothing => println!("no run on group {group} was cut short"),
+        Back::PutBack => println!("group {group} has its own machines back"),
+        Back::LetGo => println!("the copy ran already; what it replaced in group {group} is removed"),
+    }
+    for member in host.members(group).await? {
+        if !member.running {
+            println!("{} is not running, as before", member.name);
+        }
+    }
+    Ok(true)
+}
+
 async fn run(cli: Cli) -> Result<bool> {
     let client = Client::from_env().await?;
+    let group = cli.group.as_deref().unwrap_or("groupfork-demo");
     match cli.what {
         What::Up {
             range,
@@ -444,8 +497,8 @@ async fn run(cli: Cli) -> Result<bool> {
                 silence: seconds(limit)?,
                 lease: seconds(lease.unwrap_or(limit))?,
             };
-            demo::up(&client, &cli.group, &range, limits).await?;
-            println!("group {} is running", cli.group);
+            demo::up(&client, group, &range, limits).await?;
+            println!("group {group} is running");
             Ok(true)
         }
         What::Check {
@@ -454,7 +507,7 @@ async fn run(cli: Cli) -> Result<bool> {
             settle,
             out,
         } => {
-            let session = Session::begin(client, &cli.group, writes, out).await?;
+            let session = Session::begin(client, group, writes, out).await?;
             check(session, copies, Duration::from_secs(settle)).await
         }
         What::Break {
@@ -464,14 +517,15 @@ async fn run(cli: Cli) -> Result<bool> {
             out,
         } => {
             let mode = if queued { Mode::Queued } else { Mode::Normal };
-            let session = Session::begin(client, &cli.group, writes, out).await?;
+            let session = Session::begin(client, group, writes, out).await?;
             break_it(session, &faults, mode).await
         }
-        What::Freeze { out } => freeze(client, &cli.group, &out).await,
-        What::Open { kept } => open(client, &kept).await,
+        What::Freeze { out } => freeze(client, group, &out).await,
+        What::Open { kept } => open(client, cli.group.as_deref(), &kept).await,
+        What::Back => back(client, group).await,
         What::Down => {
-            demo::down(&client, &cli.group).await?;
-            println!("nothing of group {} is left", cli.group);
+            demo::down(&client, group).await?;
+            println!("nothing of group {group} is left");
             Ok(true)
         }
     }

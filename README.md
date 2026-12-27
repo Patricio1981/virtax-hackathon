@@ -77,15 +77,21 @@ target/release/groupfork --group shop freeze --out shop.json  # one instant of a
 target/release/groupfork open shop.json                       # that instant again, as often as you like
 ```
 
-`open` starts the copies in the place of the machines the group has then, and **removes those with their disks**, once
-it has seen that what the copies are made from is still there. `down`
-removes everything with the label, whoever made it. Every net needs an address, and the boot disk has to be the only one.
+`open` starts the copies in the place of the machines the group has then. It pauses those and takes their nets away, and
+**removes them with their boot disks only once every copy runs**. If anything goes wrong before that, they get their nets
+back and run on, though connections between them may be gone. Until then both take memory. If `open` itself is cut short,
+`groupfork --group shop back` puts the machines back, or ends the change when the copies ran already.
+
+`down` removes everything with the label, whoever made it. Every net needs an address and no egress rules, and the boot
+disk has to be the only one when the group is frozen. To run a second demo beside the first, give `up` a `--group` and a
+`--range` of its own, such as `--range 10.78.0.0/24`.
 
 The machines are held until virtax says that their points are ready, about 6 s here: it does not say sooner that the
 instant was taken, and a machine that ran on before could put two instants in one copy. The originals feel that pause.
 rqlite with 2 s limits held an election after it, while the copies, which carry on from before it, did not.
 
-Everything groupfork makes carries the label `groupfork.group`, and it touches nothing without it.
+Everything groupfork makes carries the label `groupfork.group`, and it touches no machine without it. Of a machine that
+has it, the boot disk goes with the machine; other disks stay.
 
 ## Results
 

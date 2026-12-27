@@ -11,6 +11,10 @@ use virtax::{Arrival, Client, Ended, Exec, Phase, PointState, RemoveDisks, Writt
 /// The label that says which group a machine is in. Nothing without it is ever touched.
 pub const GROUP: &str = "groupfork.group";
 
+/// The label of a machine that made way for a copy and is not removed yet, and how the labels begin that say what nets
+/// it had.
+pub const ASIDE: &str = "groupfork.aside";
+
 pub type Result<T, E = Failure> = std::result::Result<T, E>;
 
 /// Why a step was not done, in words for the person running it.
@@ -40,12 +44,32 @@ pub struct Member {
     pub nets: Vec<virtax::Net>,
     /// Its disks, by block name.
     pub blocks: Vec<String>,
+    pub labels: BTreeMap<String, String>,
+}
+
+impl Member {
+    /// Whether it made way for a copy.
+    pub fn is_aside(&self) -> bool {
+        self.labels.contains_key(ASIDE)
+    }
 }
 
 /// The operations a group copy is made of. Each answers once it is done, not once it is agreed.
 #[allow(async_fn_in_trait)]
 pub trait Host {
-    async fn members(&self, group: &str) -> Result<Vec<Member>>;
+    /// The machines with the group's label, the ones that are set aside too.
+    async fn everyone(&self, group: &str) -> Result<Vec<Member>>;
+    /// The machines of the group.
+    async fn members(&self, group: &str) -> Result<Vec<Member>> {
+        let mut members = self.everyone(group).await?;
+        members.retain(|member| !member.is_aside());
+        Ok(members)
+    }
+    /// Gives a machine exactly these labels.
+    async fn set_labels(&self, machine: &str, labels: &BTreeMap<String, String>) -> Result<()>;
+    /// Takes a net away from a machine, which frees its address.
+    async fn unplug(&self, machine: &str, net: &str) -> Result<()>;
+    async fn plug(&self, machine: &str, net: &virtax::Net) -> Result<()>;
     async fn pause(&self, machine: &str) -> Result<()>;
     async fn resume(&self, machine: &str) -> Result<()>;
     /// Takes a point of a machine and answers its id, before it is ready.
@@ -60,7 +84,8 @@ pub trait Host {
     async fn start(&self, machine: &str) -> Result<()>;
     /// Runs a command as root inside a machine, and fails unless it exits with 0.
     async fn run(&self, machine: &str, command: &[&str]) -> Result<()>;
-    /// Ends a machine at once and removes it with its disks, which frees its addresses.
+    /// Ends a machine at once and removes it with its boot disk, which frees its addresses. Any other disk it has stays:
+    /// it was not made here.
     async fn remove_machine(&self, machine: &str) -> Result<()>;
     /// A new boot disk from the point's.
     async fn boot_disk(&self, point: &str, group: &str) -> Result<String>;
@@ -90,7 +115,7 @@ fn arrived(arrival: Arrival, doing: &str) -> Result<String> {
 }
 
 impl Host for Virtax {
-    async fn members(&self, group: &str) -> Result<Vec<Member>> {
+    async fn everyone(&self, group: &str) -> Result<Vec<Member>> {
         let mut members: Vec<Member> = self
             .client
             .machines()
@@ -108,10 +133,26 @@ impl Host for Virtax {
                     .map(|block| block.name.clone())
                     .collect(),
                 name: machine.name,
+                labels: machine.labels,
             })
             .collect();
         members.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(members)
+    }
+
+    async fn set_labels(&self, machine: &str, labels: &BTreeMap<String, String>) -> Result<()> {
+        self.client.machine(machine).update().labels(labels).await?;
+        Ok(())
+    }
+
+    async fn unplug(&self, machine: &str, net: &str) -> Result<()> {
+        self.client.machine(machine).unplug(net).await?;
+        Ok(())
+    }
+
+    async fn plug(&self, machine: &str, net: &virtax::Net) -> Result<()> {
+        self.client.machine(machine).plug(net.clone()).await?;
+        Ok(())
     }
 
     async fn pause(&self, machine: &str) -> Result<()> {
@@ -202,7 +243,7 @@ impl Host for Virtax {
     async fn remove_machine(&self, machine: &str) -> Result<()> {
         self.crash(machine).await?;
         let handle = self.client.machine(machine);
-        handle.remove().disks(RemoveDisks::All).await?;
+        handle.remove().disks(RemoveDisks::Boot).await?;
         Ok(())
     }
 
@@ -232,6 +273,7 @@ impl Host for Virtax {
             .machines()
             .create_from_point(point, disk)
             .name(&like.name)
+            .labels(&like.labels)
             .label(GROUP, group);
         for net in &like.nets {
             machine = machine.net(net.clone());

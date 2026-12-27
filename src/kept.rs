@@ -1,6 +1,8 @@
 //! A frozen group, kept as a file, so that copies of it can be started later: a group at an instant that somebody chose,
 //! or a copy that broke a promise, as it was when that was found.
 
+use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,8 @@ struct Machine {
     name: String,
     point: String,
     nets: Vec<Way>,
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
 }
 
 /// A machine's net, as far as a copy is given it again.
@@ -94,6 +98,7 @@ impl Kept {
                 name: member.was.name.clone(),
                 point: member.point.clone(),
                 nets: member.was.nets.iter().map(Way::of).collect::<Result<_>>()?,
+                labels: member.was.labels.clone(),
             })
         };
         Ok(Self {
@@ -113,6 +118,7 @@ impl Kept {
                 running: true,
                 nets: machine.nets.iter().map(Way::net).collect(),
                 blocks: vec!["boot".into()],
+                labels: machine.labels.clone(),
             },
             point: machine.point.clone(),
         };
@@ -122,10 +128,20 @@ impl Kept {
         }
     }
 
+    /// Makes the file a group is going to be written to, so that a place that cannot be written to is known of before
+    /// the group is paused.
+    pub fn place(path: &Path) -> Result<File> {
+        File::create_new(path)
+            .map_err(|error| Failure(format!("{}: {error}", path.display())))
+    }
+
     pub fn write(&self, path: &Path) -> Result<()> {
+        self.write_to(&Self::place(path)?, path)
+    }
+
+    pub fn write_to(&self, file: &File, path: &Path) -> Result<()> {
         let wrong = |error: std::io::Error| Failure(format!("{}: {error}", path.display()));
-        let file = std::fs::File::create_new(path).map_err(wrong)?;
-        serde_json::to_writer_pretty(&file, self).map_err(|error| wrong(error.into()))?;
+        serde_json::to_writer_pretty(file, self).map_err(|error| wrong(error.into()))?;
         file.sync_all().map_err(wrong)
     }
 

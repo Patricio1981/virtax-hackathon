@@ -6,7 +6,6 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use virtax::{Arrival, Bytes, Client, DiskId, Egress, Net, Size};
 
-use crate::group;
 use crate::host::{Failure, GROUP, Host, Result, Virtax};
 
 pub const IMAGE: &str = "docker.io/rqlite/rqlite:10.10.2";
@@ -111,13 +110,12 @@ pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Re
 /// Removes everything that carries the group's label: machines, points, disks and networks, in the order that frees
 /// each for the next. What a run that was cut short left behind goes too.
 pub async fn down(client: &Client, group: &str) -> Result<()> {
-    group::clear(
-        &Virtax {
-            client: client.clone(),
-        },
-        group,
-    )
-    .await?;
+    let host = Virtax {
+        client: client.clone(),
+    };
+    for machine in host.everyone(group).await? {
+        host.remove_machine(&machine.id).await?;
+    }
     for point in client.points().list().label(GROUP, group).await? {
         client.point(&point.id).remove().await?;
     }

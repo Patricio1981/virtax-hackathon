@@ -8,5 +8,6 @@ pub mod host;
 pub mod kept;
 pub mod ledger;
 pub mod rqlite;
+pub mod swap;
 pub mod trial;
 pub mod verdict;
