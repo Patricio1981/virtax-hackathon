@@ -15,7 +15,8 @@ pub const GROUP: &str = "groupfork.group";
 /// it had.
 pub const ASIDE: &str = "groupfork.aside";
 
-/// The label of a copy's machines until all of them run, and of its disks. On a machine it says how many there are to be.
+/// The label of what a run makes on its way: a copy's machines until all of them run, its disks, and the points that no
+/// file says how to find yet. On a machine it says how many the copy is to have.
 pub const COPYING: &str = "groupfork.copying";
 
 pub type Result<T, E = Failure> = std::result::Result<T, E>;
@@ -80,6 +81,10 @@ pub trait Host {
     /// Waits until machines can be made from the point.
     async fn point_ready(&self, point: &str) -> Result<()>;
     async fn remove_point(&self, point: &str) -> Result<()>;
+    /// Says that the point is to stay when the run that took it is over.
+    async fn keep_point(&self, point: &str, group: &str) -> Result<()>;
+    /// The points of the group that no run said that of.
+    async fn loose_points(&self, group: &str) -> Result<Vec<String>>;
     /// Fails when there is no such network.
     async fn network_exists(&self, network: &str) -> Result<()>;
     /// Ends a machine at once, as a crash does: nothing in it is asked to shut down.
@@ -182,6 +187,7 @@ impl Host for Virtax {
             .machine(machine)
             .capture()
             .label(GROUP, group)
+            .label(COPYING, "point")
             .await?;
         Ok(point.id.to_string())
     }
@@ -202,6 +208,20 @@ impl Host for Virtax {
     async fn remove_point(&self, point: &str) -> Result<()> {
         self.client.point(point).remove().await?;
         Ok(())
+    }
+
+    async fn keep_point(&self, point: &str, group: &str) -> Result<()> {
+        let labels = BTreeMap::from([(GROUP.to_owned(), group.to_owned())]);
+        self.client.point(point).update().labels(&labels).await?;
+        Ok(())
+    }
+
+    async fn loose_points(&self, group: &str) -> Result<Vec<String>> {
+        let points = self.client.points().list().label(GROUP, group).await?;
+        let loose = points
+            .into_iter()
+            .filter(|point| point.labels.contains_key(COPYING));
+        Ok(loose.map(|point| point.id.to_string()).collect())
     }
 
     async fn network_exists(&self, network: &str) -> Result<()> {

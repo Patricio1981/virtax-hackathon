@@ -11,6 +11,7 @@ use groupfork::group::{self, Frozen};
 use groupfork::host::{Failure, Host, Result, Virtax};
 use groupfork::kept::{Finding, Kept};
 use groupfork::ledger::{History, Ledger};
+use groupfork::lock::{self, Alone};
 use groupfork::rqlite::{Database, Leadership, Mode, Rqlite};
 use groupfork::swap::{self, Back};
 use groupfork::trial::{Plan, Tried, trial};
@@ -123,14 +124,24 @@ fn seconds(given: f64) -> Result<Duration> {
 
 /// Waits until every machine says the same one leads.
 async fn led(database: &impl Database, machines: &[String]) -> Result<Leadership> {
-    let until = Instant::now() + Duration::from_secs(120);
-    loop {
-        match check::agreed(database, machines).await {
-            Ok(led) => return Ok(led),
-            Err(failure) if Instant::now() > until => return Err(failure),
-            Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+    let mut last = Failure("they did not answer".into());
+    let agreeing = async {
+        loop {
+            match check::agreed(database, machines).await {
+                Ok(led) => return led,
+                Err(failure) => last = failure,
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-    }
+    };
+    let agreed = tokio::time::timeout(Duration::from_secs(120), agreeing).await;
+    agreed.map_err(|_| last)
+}
+
+/// Takes a group for this command alone.
+fn alone(group: &str) -> Result<Alone> {
+    let cluster = std::env::var("VIRTAX_API").unwrap_or_default();
+    lock::alone(&std::env::temp_dir(), &cluster, group)
 }
 
 /// Everything of a verdict but the losses.
@@ -237,7 +248,12 @@ impl Session {
         }
         let path = out.join("ledger.jsonl");
         let mut ledger = Ledger::create(&path).map_err(io(&path))?;
-        check::fill(&database, first, &mut ledger, writes, 8).await?;
+        let filled = check::fill(&database, first, &mut ledger, writes, 8).await;
+        filled.map_err(|why| {
+            Failure(format!(
+                "{why}; the group has part of the writes now, so begin again with a new one"
+            ))
+        })?;
         let history = History::read(&path).map_err(io(&path))?;
         let was = led(&database, &ids).await?;
         println!(
@@ -421,7 +437,10 @@ impl Session {
             verdict: tried.verdict,
             ledgers,
         };
-        let written = Kept::new(&frozen, Some(finding)).and_then(|kept| kept.write(&path));
+        let written = match group::keep(&self.host, &frozen).await {
+            Ok(()) => Kept::new(&frozen, Some(finding)).and_then(|kept| kept.write(&path)),
+            Err(failure) => Err(failure),
+        };
         if let Err(failure) = written {
             group::forget(&self.host, &frozen).await?;
             return Err(failure);
@@ -513,11 +532,16 @@ async fn freeze(client: Client, group: &str, path: &Path) -> Result<bool> {
         frozen.members.len(),
         began.elapsed().as_secs_f64()
     );
-    let written = Kept::new(&frozen, None).and_then(|kept| kept.write_to(&file, path));
+    let written = match group::keep(&host, &frozen).await {
+        Ok(()) => Kept::new(&frozen, None).and_then(|kept| kept.write_to(&file, path)),
+        Err(failure) => {
+            let removed = std::fs::remove_file(path).map_err(io(path));
+            Err(group::after(failure, removed))
+        }
+    };
     if let Err(failure) = written {
-        let removed = std::fs::remove_file(path).map_err(io(path));
         let forgotten = group::forget(&host, &frozen).await;
-        return Err(group::after(group::after(failure, removed), forgotten));
+        return Err(group::after(failure, forgotten));
     }
     println!("start a copy with `groupfork open {}`", path.display());
     Ok(true)
@@ -534,6 +558,7 @@ async fn open(client: Client, group: Option<&str>, path: &Path) -> Result<bool> 
             kept.group
         )));
     }
+    let _alone = alone(&kept.group)?;
     let host = Virtax {
         client: client.clone(),
     };
@@ -607,6 +632,11 @@ async fn back(client: Client, group: &str) -> Result<bool> {
         }
         Back::Swept => println!("part of a copy was left in group {group}, and is removed"),
     }
+    // No run is on its way, or this one could not have taken the group.
+    let points = group::sweep_points(&host, group).await?;
+    if points > 0 {
+        println!("{points} points that the run had taken are removed");
+    }
     for member in host.members(group).await? {
         if !member.running {
             println!(
@@ -621,6 +651,11 @@ async fn back(client: Client, group: &str) -> Result<bool> {
 async fn run(cli: Cli) -> Result<bool> {
     let client = Client::from_env().await?;
     let group = cli.group.as_deref().unwrap_or("groupfork-demo");
+    // The group of an `open` is in its file.
+    let _alone = match &cli.what {
+        What::Open { .. } => None,
+        _ => Some(alone(group)?),
+    };
     match cli.what {
         What::Up {
             range,

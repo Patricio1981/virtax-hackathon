@@ -5,6 +5,7 @@
 //! keeps its link up, and with it every open connection. Two machines cannot hold one address, so the originals have to
 //! go before the copies come, and one set of copies has to go before the next.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
@@ -86,6 +87,36 @@ fn fit(group: &str, members: &[Member]) -> Result<()> {
     Ok(())
 }
 
+/// Fails when a machine joined the group or left it: what was frozen is then not the group.
+async fn still_the_same(host: &impl Host, group: &str, members: &[Member]) -> Result<()> {
+    let now = host.members(group).await?;
+    let ids = |members: &[Member]| -> BTreeSet<String> {
+        members.iter().map(|member| member.id.clone()).collect()
+    };
+    if ids(&now) == ids(members) {
+        Ok(())
+    } else {
+        Err(Failure(format!(
+            "a machine joined group {group} or left it while it was being frozen"
+        )))
+    }
+}
+
+/// Says that the points of a frozen group are to stay after this run.
+pub async fn keep(host: &impl Host, frozen: &Frozen) -> Result<()> {
+    let keeping = frozen
+        .members
+        .iter()
+        .map(|member| host.keep_point(&member.point, &frozen.group));
+    all(join_all(keeping).await).map(drop)
+}
+
+/// Removes the points that a run that was cut short left, and answers how many there were.
+pub async fn sweep_points(host: &impl Host, group: &str) -> Result<usize> {
+    let loose = host.loose_points(group).await?;
+    all(join_all(loose.iter().map(|point| host.remove_point(point))).await).map(|gone| gone.len())
+}
+
 /// Freezes a running group: pauses all of it, then captures all of it. The machines are left paused.
 ///
 /// When any step fails, the machines run again and no point is left behind.
@@ -111,6 +142,11 @@ pub async fn freeze(host: &impl Host, group: &str) -> Result<Frozen> {
     let taken: Vec<String> = points.iter().flatten().cloned().collect();
     let ready = match all(points) {
         Ok(points) => all(join_all(points.iter().map(|point| host.point_ready(point))).await),
+        Err(failure) => Err(failure),
+    };
+    // Looked at only now, so that nothing comes between the pauses and the captures.
+    let ready = match ready {
+        Ok(_) => still_the_same(host, group, &members).await,
         Err(failure) => Err(failure),
     };
     if let Err(failure) = ready {
@@ -252,6 +288,9 @@ pub(crate) mod tests {
         /// A machine of no group.
         pub(crate) stranger: RefCell<Option<Member>>,
         points: RefCell<Vec<String>>,
+        kept: RefCell<BTreeSet<String>>,
+        /// Joins the group once it is paused.
+        pub(crate) late: RefCell<Option<Member>>,
         pub(crate) disks: RefCell<Vec<String>>,
         pub(crate) asked: RefCell<Vec<String>>,
         fails: Vec<String>,
@@ -388,6 +427,9 @@ pub(crate) mod tests {
         }
         async fn capture(&self, machine: &str, _: &str) -> Result<String> {
             self.ask(format!("capture {machine}")).await?;
+            if let Some(late) = self.late.borrow_mut().take() {
+                self.machines.borrow_mut().push(late);
+            }
             let point = format!("p-{machine}");
             self.points.borrow_mut().push(point.clone());
             Ok(point)
@@ -406,6 +448,18 @@ pub(crate) mod tests {
         async fn remove_point(&self, point: &str) -> Result<()> {
             self.points.borrow_mut().retain(|have| have != point);
             Ok(())
+        }
+        async fn keep_point(&self, point: &str, _: &str) -> Result<()> {
+            self.kept.borrow_mut().insert(point.into());
+            Ok(())
+        }
+        async fn loose_points(&self, _: &str) -> Result<Vec<String>> {
+            let (points, kept) = (self.points.borrow(), self.kept.borrow());
+            Ok(points
+                .iter()
+                .filter(|point| !kept.contains(*point))
+                .cloned()
+                .collect())
         }
         async fn crash(&self, machine: &str) -> Result<()> {
             self.ask(format!("crash {machine}")).await
@@ -482,6 +536,28 @@ pub(crate) mod tests {
         for member in &frozen.members {
             assert_eq!(member.point, format!("p-{}", member.was.id));
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_machine_that_joins_too_late_is_noticed() {
+        let host = Fake::with_three_nodes();
+        let mut late = host.machines.borrow()[0].clone();
+        late.id = "m4".into();
+        *host.late.borrow_mut() = Some(late);
+        let Failure(why) = freeze(&host, "g").await.unwrap_err();
+        assert!(why.contains("joined group g"), "{why}");
+        assert!(host.all_running() && host.points.borrow().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_the_points_that_nobody_kept_are_swept() {
+        let host = Fake::with_three_nodes();
+        let frozen = freeze(&host, "g").await.unwrap();
+        keep(&host, &frozen).await.unwrap();
+        assert_eq!(sweep_points(&host, "g").await.unwrap(), 0);
+        host.kept.borrow_mut().clear();
+        assert_eq!(sweep_points(&host, "g").await.unwrap(), 3);
+        assert!(host.points.borrow().is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]

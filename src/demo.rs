@@ -6,6 +6,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use virtax::{Arrival, Bytes, Client, DiskId, Egress, Net, Size};
 
+use crate::group::{after, all};
 use crate::host::{Failure, GROUP, Host, Result, Virtax};
 
 pub const IMAGE: &str = "docker.io/rqlite/rqlite:10.10.2";
@@ -68,6 +69,20 @@ pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Re
              --group and give it a --range of its own"
         )));
     }
+    match make(client, group, range, &nodes, limits).await {
+        Ok(()) => Ok(()),
+        // There was no such group before, so all that has its name now was made here.
+        Err(failure) => Err(after(failure, down(client, group).await)),
+    }
+}
+
+async fn make(
+    client: &Client,
+    group: &str,
+    range: &str,
+    nodes: &[(String, Ipv4Addr)],
+    limits: Limits,
+) -> Result<()> {
     let network = client
         .networks()
         .create()
@@ -97,14 +112,14 @@ pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Re
             .create_oci(&disk, Size::new(1, Bytes::mib(256)))
             .name(name)
             .label(GROUP, group)
-            .args(arguments(name, *at, &nodes, limits))
+            .args(arguments(name, *at, nodes, limits))
             .net(net);
         match machine.wait().await? {
             Arrival::Arrived(_) => Ok(()),
             other => Err(Failure(format!("{name} did not start: {other:?}"))),
         }
     }));
-    made.await.into_iter().collect()
+    all(made.await).map(drop)
 }
 
 /// Removes everything that carries the group's label: machines, points, disks and networks, in the order that frees
@@ -113,20 +128,30 @@ pub async fn down(client: &Client, group: &str) -> Result<()> {
     let host = Virtax {
         client: client.clone(),
     };
-    for machine in host.everyone(group).await? {
-        host.remove_machine(&machine.id).await?;
-    }
-    for point in client.points().list().label(GROUP, group).await? {
-        client.point(&point.id).remove().await?;
-    }
+    // Each kind is tried whole, and one that is not gone keeps the next from being removed under it.
+    let machines = host.everyone(group).await?;
+    all(join_all(
+        machines
+            .iter()
+            .map(|machine| host.remove_machine(&machine.id)),
+    )
+    .await)?;
+    let points = client.points().list().label(GROUP, group).await?;
+    all(join_all(
+        points
+            .iter()
+            .map(|point| host.remove_point(point.id.as_str())),
+    )
+    .await)?;
     // The frozen disks of a point go with it, so only the group's own are listed here.
-    for disk in client.disks().list().label(GROUP, group).await? {
-        client.disk(&disk.id).remove().await?;
-    }
-    for network in client.networks().list().label(GROUP, group).await? {
+    let disks = client.disks().list().label(GROUP, group).await?;
+    all(join_all(disks.iter().map(|disk| host.remove_disk(disk.id.as_str()))).await)?;
+    let networks = client.networks().list().label(GROUP, group).await?;
+    let removing = networks.iter().map(async |network| -> Result<()> {
         client.network(&network.id).remove().await?;
-    }
-    Ok(())
+        Ok(())
+    });
+    all(join_all(removing).await).map(drop)
 }
 
 #[cfg(test)]

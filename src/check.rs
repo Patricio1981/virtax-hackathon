@@ -123,8 +123,8 @@ pub struct Found {
     /// Who led once the copy ran, and after it was left alone for a while.
     pub led_first: Option<Leadership>,
     pub led_later: Option<Leadership>,
-    /// What each machine's rows were worth, in the order the machines were given.
-    pub verdicts: Vec<Verdict>,
+    /// What each machine's rows were worth, in the order the machines were given; nothing for one that gave none.
+    pub verdicts: Vec<Option<Verdict>>,
     /// Everything that is not as it was, in words. Empty means the copy is faithful.
     pub wrong: Vec<String>,
 }
@@ -186,6 +186,7 @@ pub async fn control(
 
     for machine in machines {
         let Some(rows) = found.told(again(async || database.rows(machine).await).await) else {
+            found.verdicts.push(None);
             continue;
         };
         let verdict = judge(&history, &rows);
@@ -198,7 +199,7 @@ pub async fn control(
                 verdict.invented.len()
             ));
         }
-        found.verdicts.push(verdict);
+        found.verdicts.push(Some(verdict));
     }
     if let Some((_, apart)) = found.told(settled(database, machines).await) {
         for at in apart {
@@ -307,7 +308,8 @@ mod tests {
         assert_eq!(found.wrong, Vec::<String>::new());
         assert_eq!(found.verdicts.len(), 3);
         assert_eq!(
-            found.verdicts[0].promises, 21,
+            found.verdicts[0].as_ref().unwrap().promises,
+            21,
             "the new write is a promise too"
         );
     }
@@ -345,7 +347,7 @@ mod tests {
         let (database, history) = Healthy::with(20);
         database.rows.borrow_mut().remove(4);
         let found = check(&database, &history).await;
-        assert_eq!(found.verdicts[0].lost, [5]);
+        assert_eq!(found.verdicts[0].as_ref().unwrap().lost, [5]);
         assert_eq!(found.wrong.len(), 3, "each machine's rows are judged");
 
         let (mut database, history) = Healthy::with(20);

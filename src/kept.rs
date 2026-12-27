@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use virtax::{Egress, Net};
 
-use crate::group::{Frozen, FrozenMember};
+use crate::group::{Frozen, FrozenMember, after};
 use crate::host::{Failure, Member, Result};
 use crate::ledger::History;
 use crate::rqlite::Leadership;
@@ -141,8 +141,12 @@ impl Kept {
 
     pub fn write_to(&self, file: &File, path: &Path) -> Result<()> {
         let wrong = |error: std::io::Error| Failure(format!("{}: {error}", path.display()));
-        serde_json::to_writer_pretty(file, self).map_err(|error| wrong(error.into()))?;
-        file.sync_all().map_err(wrong)
+        let written = serde_json::to_writer_pretty(file, self).map_err(std::io::Error::from);
+        // Half a file would only be in the way of the next one.
+        written.and_then(|()| file.sync_all()).map_err(|error| {
+            let removed = std::fs::remove_file(path).map_err(wrong);
+            after(wrong(error), removed)
+        })
     }
 
     /// Reads a kept group, and everything the ledgers say was written to it.
@@ -156,6 +160,16 @@ impl Kept {
         for ledger in kept.finding.iter().flat_map(|finding| &finding.ledgers) {
             let ledger = path.with_file_name(ledger);
             let more = History::read(&ledger).map_err(|error| wrong(&ledger, error))?;
+            if let Some(id) = more
+                .attempts
+                .keys()
+                .find(|id| history.attempts.contains_key(id))
+            {
+                return Err(Failure(format!(
+                    "{}: write {id} is in an earlier ledger too",
+                    ledger.display()
+                )));
+            }
             history.attempts.extend(more.attempts);
         }
         Ok((kept, history))

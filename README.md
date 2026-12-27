@@ -61,7 +61,7 @@ and made again, up to three times. `--writes` says how many writes fill the grou
 Both use up the group they are given, so each starts with a new one. If a run is cut short, `down` removes what it left.
 One that fails removes its copies itself, and originals that no copy took the place of run on. They end with 0 when
 every copy is faithful or kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds
-every write as it was sent and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
+every write as it was sent and acknowledged, in `ledger*.jsonl`, but for the one that `check` tries on each copy, and what was found in each copy, in `copies.jsonl`.
 
 When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before
 the next one takes its place, and says how to get it back:
@@ -96,8 +96,9 @@ change takes 11 to 12 s here; the time that `open` prints is the copy's alone.
 disk has to be the only one when the group is frozen. To run a second demo beside the first, give `up` a `--group` and a
 `--range` of its own, such as `--range 10.78.0.0/24`.
 
-**Give a group one command at a time.** Nothing keeps two of them apart: `back` while an `open` still runs can end in
-the originals being removed. The points of a run that was cut short stay until `down`.
+**A group takes one command at a time.** A second one on the same computer is refused until the first ends. Two computers
+do not see each other's, so do not work on one group from both. `back` also removes the points that a run which was cut
+short had taken; the ones that a file from `freeze` or `break` names stay until `down`.
 
 The machines are held until virtax says that their points are ready, about 6 s here: it does not say sooner that the
 instant was taken, and a machine that ran on before could put two instants in one copy. The originals feel that pause.
