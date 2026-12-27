@@ -167,7 +167,7 @@ pub async fn copy(host: &impl Host, frozen: &Frozen) -> Result<Vec<String>> {
     .await;
     // A machine that was made and did not start is in the group all the same, and takes its disk with it.
     if started.iter().any(Result::is_err) {
-        let cleared = clear(host, &frozen.group).await.map(|()| Vec::new());
+        let cleared = clear(host, &frozen.group).await;
         return Err(after(all(started).unwrap_err(), cleared));
     }
     all(started)

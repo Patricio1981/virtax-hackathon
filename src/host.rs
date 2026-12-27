@@ -273,8 +273,10 @@ impl Host for Virtax {
             .machines()
             .create_from_point(point, disk)
             .name(&like.name)
-            .labels(&like.labels)
             .label(GROUP, group);
+        for (label, value) in like.labels.iter().filter(|(label, _)| *label != GROUP) {
+            machine = machine.label(label, value);
+        }
         for net in &like.nets {
             machine = machine.net(net.clone());
         }
