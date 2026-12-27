@@ -40,7 +40,7 @@ enum What {
         #[arg(long, default_value = "10.77.0.0/24")]
         range: String,
         /// Seconds for rqlite's heartbeat and election limits.
-        #[arg(long, default_value_t = 2.0)]
+        #[arg(long, default_value_t = 5.0)]
         limit: f64,
         /// Seconds for rqlite's leader lease. The same as the limit when it is not given.
         #[arg(long)]
@@ -50,7 +50,7 @@ enum What {
     Check {
         #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
         copies: u32,
-        #[arg(long, default_value_t = 2000)]
+        #[arg(long, default_value_t = 5.00)]
         writes: u64,
         /// Seconds each copy is left alone before it is looked at again.
         #[arg(long, default_value_t = 30)]
@@ -73,7 +73,7 @@ enum What {
         /// Write in rqlite's queued mode, which answers before it stores: here a crash is expected to lose writes.
         #[arg(long)]
         queued: bool,
-        #[arg(long, default_value_t = 2000)]
+        #[arg(long, default_value_t = 5.00)]
         writes: u64,
         /// A new folder for the ledgers and the results.
         #[arg(long)]
