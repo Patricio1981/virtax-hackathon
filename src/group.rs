@@ -304,7 +304,9 @@ pub(crate) mod tests {
         }
         async fn unplug(&self, machine: &str, net: &str) -> Result<()> {
             self.ask(format!("unplug {machine}")).await?;
-            self.change(machine, |machine| machine.nets.retain(|has| has.name != net));
+            self.change(machine, |machine| {
+                machine.nets.retain(|has| has.name != net)
+            });
             Ok(())
         }
         async fn plug(&self, machine: &str, net: &Net) -> Result<()> {
@@ -492,8 +494,7 @@ pub(crate) mod tests {
         let stopped: fn(&mut Member) = |member| member.running = false;
         let second_disk: fn(&mut Member) = |member| member.blocks.push("data".into());
         let no_address: fn(&mut Member) = |member| member.nets[0].address = None;
-        let rules: fn(&mut Member) =
-            |member| member.nets[0].egress = Egress::Rules(Vec::new());
+        let rules: fn(&mut Member) = |member| member.nets[0].egress = Egress::Rules(Vec::new());
         for spoil in [stopped, second_disk, no_address, rules] {
             let host = Fake::with_three_nodes();
             spoil(&mut host.machines.borrow_mut()[1]);

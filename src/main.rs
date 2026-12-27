@@ -474,7 +474,9 @@ async fn back(client: Client, group: &str) -> Result<bool> {
     match swap::back(&host, group).await? {
         Back::Nothing => println!("no run on group {group} was cut short"),
         Back::PutBack => println!("group {group} has its own machines back"),
-        Back::LetGo => println!("the copy ran already; what it replaced in group {group} is removed"),
+        Back::LetGo => {
+            println!("the copy ran already; what it replaced in group {group} is removed")
+        }
     }
     for member in host.members(group).await? {
         if !member.running {

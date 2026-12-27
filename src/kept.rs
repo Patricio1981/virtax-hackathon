@@ -131,8 +131,7 @@ impl Kept {
     /// Makes the file a group is going to be written to, so that a place that cannot be written to is known of before
     /// the group is paused.
     pub fn place(path: &Path) -> Result<File> {
-        File::create_new(path)
-            .map_err(|error| Failure(format!("{}: {error}", path.display())))
+        File::create_new(path).map_err(|error| Failure(format!("{}: {error}", path.display())))
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {

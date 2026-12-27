@@ -28,7 +28,9 @@ fn key(net: &str) -> String {
 }
 
 fn is_mark(label: &str) -> bool {
-    label.strip_prefix(ASIDE).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    label
+        .strip_prefix(ASIDE)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// A net in words: its network, its address, whether it lets anything out, and its names.
@@ -44,7 +46,10 @@ fn words(net: &Net) -> Result<String> {
         }
     };
     let address = net.address.as_deref().ok_or_else(|| {
-        Failure(format!("net {} has no address to give back to it", net.name))
+        Failure(format!(
+            "net {} has no address to give back to it",
+            net.name
+        ))
     })?;
     let mut words = vec![net.network.as_str(), address, out];
     words.extend(net.names.iter().map(String::as_str));
@@ -55,7 +60,9 @@ fn net(name: &str, said: &str) -> Result<Net> {
     let mut words = said.split(' ');
     let (Some(network), Some(address), Some(out)) = (words.next(), words.next(), words.next())
     else {
-        return Err(Failure(format!("the mark of net {name} is not one: {said}")));
+        return Err(Failure(format!(
+            "the mark of net {name} is not one: {said}"
+        )));
     };
     let egress = if out == "out" {
         Egress::Everything
@@ -220,7 +227,10 @@ pub async fn back(host: &impl Host, group: &str) -> Result<Back> {
     if aside.is_empty() {
         return Ok(Back::Nothing);
     }
-    if aside.iter().any(|member| member.labels.get(ASIDE).is_some_and(|mark| mark == DONE)) {
+    if aside
+        .iter()
+        .any(|member| member.labels.get(ASIDE).is_some_and(|mark| mark == DONE))
+    {
         let_go(host, group).await?;
         return Ok(Back::LetGo);
     }
@@ -312,8 +322,14 @@ mod tests {
         let (frozen, before) = frozen_and_running(&host).await;
         let mut host = host.failing("start p-m2").failing("plug m3");
         let Failure(why) = replace(&host, &frozen).await.unwrap_err();
-        assert!(why.contains("back`") && why.contains("plug m3 failed"), "{why}");
-        assert!(replace(&host, &frozen).await.is_err(), "not before it is ended");
+        assert!(
+            why.contains("back`") && why.contains("plug m3 failed"),
+            "{why}"
+        );
+        assert!(
+            replace(&host, &frozen).await.is_err(),
+            "not before it is ended"
+        );
         host.mend();
         assert_eq!(back(&host, "g").await.unwrap(), Back::PutBack);
         assert_eq!(host.everyone("g").await.unwrap(), before);
@@ -322,8 +338,14 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_run_cut_short_anywhere_leaves_the_group_or_the_copy_whole() {
-        assert_eq!(cut_everywhere(None).await, [Back::Nothing, Back::PutBack, Back::LetGo]);
-        assert_eq!(cut_everywhere(Some("start p-m2")).await, [Back::Nothing, Back::PutBack]);
+        assert_eq!(
+            cut_everywhere(None).await,
+            [Back::Nothing, Back::PutBack, Back::LetGo]
+        );
+        assert_eq!(
+            cut_everywhere(Some("start p-m2")).await,
+            [Back::Nothing, Back::PutBack]
+        );
     }
 
     /// Cuts a run after every step it takes, ends it, and tells which ends there were.
@@ -351,9 +373,15 @@ mod tests {
             let how = back(&host, "g").await.unwrap();
             let now = host.everyone("g").await.unwrap();
             let copied = now.iter().all(|member| member.id.starts_with("c-"));
-            assert!(copied && failing.is_none() || now == before, "after {steps} steps: {now:?}");
+            assert!(
+                copied && failing.is_none() || now == before,
+                "after {steps} steps: {now:?}"
+            );
             assert_eq!(now.len(), 3, "after {steps} steps");
-            assert!(now.iter().all(|member| member.running && !member.is_aside()));
+            assert!(
+                now.iter()
+                    .all(|member| member.running && !member.is_aside())
+            );
             if !ends.contains(&how) {
                 ends.push(how);
             }
@@ -366,7 +394,9 @@ mod tests {
 
     #[test]
     fn a_net_is_told_in_words_and_back() {
-        let mut told = Net::new("eth0", "n").address("10.0.0.1").egress(Egress::Nothing);
+        let mut told = Net::new("eth0", "n")
+            .address("10.0.0.1")
+            .egress(Egress::Nothing);
         told.names = vec!["db".into(), "db.shop".into()];
         assert_eq!(net("eth0", &words(&told).unwrap()).unwrap(), told);
         assert!(words(&told.egress(Egress::Rules(Vec::new()))).is_err());
