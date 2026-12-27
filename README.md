@@ -116,41 +116,44 @@ all the runs of those days, with every version of groupfork since then.
 
 **Copies with no fault**, by rqlite's time limits (heartbeat, election and leader lease):
 
-| Limits | Faithful | Different instants |
+| Limits | Faithful copies | Freezes they came from |
 | --- | --- | --- |
-| 10 s | 35 of 35 | 6 |
-| 5 s | 5 of 5 | 1 |
-| 2 s | 130 of 131 | 42 |
+| 10 s | 42 of 42 | 6 |
+| 5 s, what `up` gives | 42 of 42 | 10 |
+| 2 s | 194 of 200 | 52 |
 | 1 s | 2 of 8 | 2 |
 | 1 s, with a lease of 0.5 s | 2 of 5 | 1 |
 
-Faithful means the same leader in the same term, and every acknowledged write there, read through all three nodes: about
-2,000 of them in most runs. The copies were watched for 5 to 30 s and took about 3 s to run again.
+Faithful means the same leader in the same term, and, in the copies of `check` and the first one of each `break`, every
+acknowledged write there, read through all three nodes: about 2,000 of them in most runs. The copies that a fault was
+going to be tried on are counted too. With limits of 5 s a copy was running again in 4.3 s in the median, 9.2 s at most.
 
-Every copy that was not faithful had held an election; no write was lost or changed in any. 1 s is what rqlite uses
-unless it is told otherwise, so **a group with rqlite's own limits is not copied faithfully**: this is the main limit of
-the method.
-
-The one that failed at 2 s was the control copy of a `break`, which stopped there and tried no fault. Its cause is not
-known. Pausing all three machines took 0.9 to 1.7 s in the 14 freezes where it was measured, and a group that loses its
-leader some 2 s before the rest of it stops can elect another by itself. That freeze was the slowest of all, so this may
-be it, but 14 more freezes did not show it again. `copies.jsonl` now says how long the pausing took, as `still_in`.
+**Every copy that was not faithful had held an election; no write was lost or changed in any.** 1 s is what rqlite uses
+unless it is told otherwise, so a group with rqlite's own limits is not copied faithfully: this is the main limit of the
+method. The likely reason is the clock. It runs on in a guest between the pause and the capture, so a copy wakes up with
+that much time gone: about 1 s in most copies measured, and 2.8 to 2.9 s after a slow first freeze. We never measured it
+in a copy that was not faithful, so this is not proven. `copies.jsonl` says how long each freeze took, as `still_in` and
+`frozen_in`.
 
 **Faults on the leader**, each on a copy of its own:
 
 | Fault | Times | Acknowledged writes lost |
 | --- | --- | --- |
-| Paused for 40 s | 9 | none |
-| Crashed, started again after 40 s | 10 | none |
-| Cut off for 40 s | 12 | none |
-| Crashed, with queued writes | 17 | 16, 6, 10, 4, 4, 0, 6, 0, 4, 1, 3, 0, 0, 1, 0, 0, 6 |
+| Paused for 40 s | 13 | none |
+| Crashed, started again after 40 s | 15 | none |
+| Cut off for 40 s | 18 | none |
+| Crashed, with queued writes | 20 | 16, 6, 10, 4, 4, 0, 6, 0, 4, 1, 3, 0, 0, 1, 0, 0, 6, 13, 0, 12 |
 
 Each trial had 1,340 to 3,289 acknowledged writes to look for. The last row is the loss that rqlite documents, and it
 shows that a real loss is found; it does not happen in every crash. Copies that lost writes were opened again, some of
-them twice, and showed the same writes missing every time. No loss in a dozen trials is not proof that none can happen.
+them twice, and showed the same writes missing every time. No loss in a few dozen trials is not proof that none can
+happen.
 
-The last 12 of these trials also compared each node's own rows with the group's, and they were the same every time. In
-the 4 cuts among them, the leader was asked for 780 writes while it was cut off and acknowledged none.
+The last 30 of these trials also compared each node's own rows with the group's, and they were the same every time. In
+10 cuts the leader was asked for 1,860 writes while it was cut off, and acknowledged none.
+
+**Runs that were cut short**: the last version was killed in the middle of `open` 12 times and of `check` twice. One
+`back` was enough each time: every machine was there with its rows, and no disk was left over.
 
 **A group that is not rqlite**: two busybox machines with one TCP connection between them, counting messages. Frozen
 with `freeze` and opened twice, the count went on from the frozen instant each time, over the same connection.
@@ -159,10 +162,12 @@ with `freeze` and opened twice, the count went on from the frozen instant each t
 
 - **The demo gives rqlite a longer leader lease than its own.** A guest's clock runs on between the pause and the
   capture, so a leader with a short lease wakes up in the copy, finds it expired and steps down. `up` sets all three
-  time limits to 2 s; `--limit` and `--lease` set others. Long limits can hide bugs that show only with short ones, so
+  time limits to 5 s; `--limit` and `--lease` set others. Long limits can hide bugs that show only with short ones, so
   use the shortest that work: see the results.
 - **A group that does not recover is reported as that**, not as a loss: with no leader its rows cannot be read.
 - **A write that was not acknowledged is neither kept nor lost.** It is counted apart and never reported as a loss.
+- **Some of it was tried only against a stand-in for virtax**: a group that never recovers, a machine that joins while
+  the group is frozen, and most of the ways in which a single call can fail.
 - Machines with disks besides the boot disk are refused, not copied in part.
 
 ## License
