@@ -124,6 +124,7 @@ impl Kept {
         };
         Frozen {
             group: self.group.clone(),
+            still_in: None,
             members: self.machines.iter().map(member).collect(),
         }
     }

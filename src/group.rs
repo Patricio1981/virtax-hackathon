@@ -5,8 +5,9 @@
 //! keeps its link up, and with it every open connection. Two machines cannot hold one address, so the originals have to
 //! go before the copies come, and one set of copies has to go before the next.
 
-use futures_util::future::join_all;
+use std::time::{Duration, Instant};
 
+use futures_util::future::join_all;
 use virtax::Egress;
 
 use crate::host::{Failure, Host, Member, Result};
@@ -16,6 +17,8 @@ use crate::host::{Failure, Host, Member, Result};
 pub struct Frozen {
     pub group: String,
     pub members: Vec<FrozenMember>,
+    /// How long it took until every machine was paused, for a group that was frozen just now.
+    pub still_in: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +90,9 @@ pub async fn freeze(host: &impl Host, group: &str) -> Result<Frozen> {
 
     let resume =
         || async { all(join_all(members.iter().map(|member| host.resume(&member.id))).await) };
+    let began = Instant::now();
     let paused = join_all(members.iter().map(|member| host.pause(&member.id))).await;
+    let still_in = began.elapsed();
     if paused.iter().any(Result::is_err) {
         let held = members
             .iter()
@@ -117,6 +122,7 @@ pub async fn freeze(host: &impl Host, group: &str) -> Result<Frozen> {
     Ok(Frozen {
         group: group.to_owned(),
         members,
+        still_in: Some(still_in),
     })
 }
 

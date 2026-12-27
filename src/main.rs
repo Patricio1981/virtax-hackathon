@@ -104,6 +104,9 @@ struct Copy {
     copy: u32,
     /// Seconds from asking for the copies to all of them running.
     started_in: f64,
+    /// Seconds until every machine of the original was paused. One that is paused late runs on for a while without the
+    /// others, and what it does then is in every copy.
+    still_in: Option<f64>,
     faithful: bool,
     found: Found,
 }
@@ -257,9 +260,14 @@ impl Session {
         for wrong in &found.wrong {
             println!("  {wrong}");
         }
+        let still_in = self.frozen.still_in.map(|took| took.as_secs_f64());
+        if let (false, Some(took)) = (faithful, still_in) {
+            println!("  the originals were all paused after {took:.1} s");
+        }
         self.results.add(&Copy {
             copy,
             started_in,
+            still_in,
             faithful,
             found,
         })?;
