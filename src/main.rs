@@ -630,7 +630,7 @@ async fn back(client: Client, group: &str) -> Result<bool> {
         Back::LetGo => {
             println!("the copy ran already; what it replaced in group {group} is removed")
         }
-        Back::Swept => println!("part of a copy was left in group {group}, and is removed"),
+        Back::Swept => println!("what a run had left of group {group} is removed"),
     }
     // No run is on its way, or this one could not have taken the group.
     let points = group::sweep_points(&host, group).await?;

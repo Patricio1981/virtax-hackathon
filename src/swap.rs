@@ -153,7 +153,13 @@ async fn let_go(host: &impl Host, group: &str) -> Result<()> {
         host.set_labels(&member.id, &labels).await
     });
     all(join_all(telling).await)?;
-    all(join_all(aside.iter().map(|member| host.remove_machine(&member.id))).await).map(drop)
+    // A machine goes before its disk does, so a run can be cut short between the two.
+    let giving_up = aside
+        .iter()
+        .map(|member| host.give_up_disk(&member.id, group));
+    all(join_all(giving_up).await)?;
+    all(join_all(aside.iter().map(|member| host.remove_machine(&member.id))).await)?;
+    sweep(host, group).await.map(drop)
 }
 
 /// Looks for everything a copy is made from.
@@ -232,7 +238,7 @@ pub enum Back {
     PutBack,
     /// The copy ran already, and what it replaced is removed.
     LetGo,
-    /// Part of a copy was there and nothing it was to replace. It is removed.
+    /// Only leavings were there: part of a copy that was to replace nothing, or disks. They are removed.
     Swept,
 }
 
@@ -340,7 +346,7 @@ mod tests {
             let Failure(why) = replace(&host, &frozen).await.unwrap_err();
             assert!(why.contains(&format!("{call} failed")), "{why}");
             assert_eq!(host.everyone("g").await.unwrap(), before, "{call}");
-            assert!(host.disks.borrow().is_empty(), "{call}");
+            assert_eq!(host.strays(), 0, "{call}");
         }
     }
 
@@ -387,7 +393,7 @@ mod tests {
     async fn a_run_cut_short_anywhere_leaves_the_group_or_the_copy_whole() {
         assert_eq!(
             cut_everywhere(None).await,
-            [Back::Nothing, Back::PutBack, Back::LetGo]
+            [Back::Nothing, Back::PutBack, Back::LetGo, Back::Swept]
         );
         assert_eq!(
             cut_everywhere(Some("start p-m2")).await,
@@ -425,7 +431,7 @@ mod tests {
                 "after {steps} steps: {now:?}"
             );
             assert_eq!(now.len(), 3, "after {steps} steps");
-            assert!(host.loose_disks("g").await.unwrap().is_empty());
+            assert_eq!(host.strays(), 0, "after {steps} steps");
             assert!(
                 now.iter()
                     .all(|member| member.running && !member.is_aside())

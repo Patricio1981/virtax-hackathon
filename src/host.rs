@@ -15,7 +15,7 @@ pub const GROUP: &str = "groupfork.group";
 /// it had.
 pub const ASIDE: &str = "groupfork.aside";
 
-/// The label of what a run makes on its way: a copy's machines until all of them run, its disks, and the points that no
+/// The label of what a run makes on its way: a copy's machines until all of them run, its disks and those of what it replaced, and the points that no
 /// file says how to find yet. On a machine it says how many the copy is to have.
 pub const COPYING: &str = "groupfork.copying";
 
@@ -98,7 +98,9 @@ pub trait Host {
     /// A new boot disk from the point's.
     async fn boot_disk(&self, point: &str, group: &str) -> Result<String>;
     async fn remove_disk(&self, disk: &str) -> Result<()>;
-    /// The disks that were made for copies of the group and that no machine has.
+    /// Marks the boot disk of a machine that is about to be removed, so that it is found if only the machine goes.
+    async fn give_up_disk(&self, machine: &str, group: &str) -> Result<()>;
+    /// The disks with a run's mark that no machine has: made for a copy, or given up.
     async fn loose_disks(&self, group: &str) -> Result<Vec<String>>;
     /// Makes a machine that carries on from the point, and waits until it runs.
     async fn carry_on(&self, point: &str, disk: &str, like: &Member, group: &str)
@@ -288,6 +290,19 @@ impl Host for Virtax {
 
     async fn remove_disk(&self, disk: &str) -> Result<()> {
         self.client.disk(disk).remove().await?;
+        Ok(())
+    }
+
+    async fn give_up_disk(&self, machine: &str, group: &str) -> Result<()> {
+        let has = self.client.machine(machine).get().await?;
+        let Some(boot) = has.shape.blocks().find(|block| block.name == "boot") else {
+            return Ok(());
+        };
+        let disk = self.client.disk(&boot.disk);
+        let mut labels = disk.get().await?.labels;
+        labels.insert(GROUP.into(), group.into());
+        labels.insert(COPYING.into(), "disk".into());
+        disk.update().labels(&labels).await?;
         Ok(())
     }
 

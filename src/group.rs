@@ -289,6 +289,7 @@ pub(crate) mod tests {
         pub(crate) stranger: RefCell<Option<Member>>,
         points: RefCell<Vec<String>>,
         kept: RefCell<BTreeSet<String>>,
+        given_up: RefCell<BTreeSet<String>>,
         /// Joins the group once it is paused.
         pub(crate) late: RefCell<Option<Member>>,
         pub(crate) disks: RefCell<Vec<String>>,
@@ -308,6 +309,7 @@ pub(crate) mod tests {
             };
             Self {
                 machines: RefCell::new((1..=3).map(node).collect()),
+                disks: RefCell::new((1..=3).map(|n| format!("d-of-m{n}")).collect()),
                 ..Self::default()
             }
         }
@@ -315,6 +317,19 @@ pub(crate) mod tests {
         pub(crate) fn failing(mut self, call: &str) -> Self {
             self.fails.push(call.into());
             self
+        }
+
+        fn is_taken(&self, disk: &str) -> bool {
+            let machines = self.machines.borrow();
+            machines
+                .iter()
+                .any(|has| disk == format!("d-of-{}", has.id))
+        }
+
+        /// How many disks no machine has, whether or not a run could tell.
+        pub(crate) fn strays(&self) -> usize {
+            let disks = self.disks.borrow();
+            disks.iter().filter(|disk| !self.is_taken(disk)).count()
         }
 
         /// Nothing fails any more.
@@ -474,6 +489,7 @@ pub(crate) mod tests {
         async fn remove_machine(&self, machine: &str) -> Result<()> {
             self.ask(format!("remove {machine}")).await?;
             self.machines.borrow_mut().retain(|have| have.id != machine);
+            self.ask(format!("remove the disk of {machine}")).await?;
             self.disks
                 .borrow_mut()
                 .retain(|disk| *disk != format!("d-of-{machine}"));
@@ -490,17 +506,19 @@ pub(crate) mod tests {
             Ok(())
         }
         async fn loose_disks(&self, _: &str) -> Result<Vec<String>> {
-            let machines = self.machines.borrow();
-            let taken: Vec<String> = machines
-                .iter()
-                .map(|has| format!("d-of-{}", has.id))
-                .collect();
+            let given_up = self.given_up.borrow();
             let disks = self.disks.borrow();
-            Ok(disks
+            let marked = |disk: &String| disk.starts_with("d-of-c-") || given_up.contains(disk);
+            let loose = disks
                 .iter()
-                .filter(|disk| !taken.contains(disk))
-                .cloned()
-                .collect())
+                .filter(|disk| marked(disk) && !self.is_taken(disk));
+            Ok(loose.cloned().collect())
+        }
+        async fn give_up_disk(&self, machine: &str, _: &str) -> Result<()> {
+            self.ask(format!("give up {machine}")).await?;
+            let mut given_up = self.given_up.borrow_mut();
+            given_up.insert(format!("d-of-{machine}"));
+            Ok(())
         }
         async fn carry_on(
             &self,
