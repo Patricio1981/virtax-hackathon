@@ -15,13 +15,14 @@ From there the same instant can be tried again and again.
 1. **Pause every machine, then capture every machine.** Nothing one of them sent can be in the copy of its receiver and
    missing from the copy of its sender.
 2. **Give the copies the originals' addresses.** virtax leaves a guest's network link up when its address has not
-   changed, so TCP connections go on where they were. Two machines cannot hold one address, so the originals are removed
-   first, and there is one set of copies at a time.
+   changed, so TCP connections go on where they were. Two machines cannot hold one address, so the originals are set
+   aside first, paused and without their nets, and there is one set of copies at a time. They are removed only once the
+   whole copy runs.
 3. **Check a copy nothing was done to.** Same leader, same term, every acknowledged write there, a new write taken. If
    the copying itself broke something, this says so before a fault is blamed for it.
 
 If a machine cannot be frozen, the others run again and nothing is left behind. If one copy does not start, the rest are
-removed: part of a group is not a copy of it.
+removed, since part of a group is not a copy of it, and originals that were set aside for it are put back.
 
 ## Run it
 
@@ -54,9 +55,10 @@ are compared with them**, once it has had up to 30 s to catch up.
 
 Name a fault more than once, as in `--faults crash,crash,crash`, to try it that often from the very same instant.
 
-Both use up the group they are given, so each starts with a new one. If a run is cut short, `down` removes what it left. They end with 0 when every copy is faithful or
-kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds every write as it was sent
-and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
+Both use up the group they are given, so each starts with a new one. If a run is cut short, `down` removes what it left.
+They end with 0 when every copy is faithful or kept every promise, 1 when one did not, and 2 when they could not be done.
+The folder holds every write as it was sent and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in
+`copies.jsonl`.
 
 When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before the
 next one takes its place, and says how to get it back:
