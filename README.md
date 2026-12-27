@@ -49,26 +49,26 @@ target/release/groupfork break --out run-2              # pause, crash and cut o
 target/release/groupfork down
 ```
 
-Eight clients write to the nodes that stay and four to the leader itself, also while it is cut off: a leader that said yes
-then would promise what the others know nothing of. Afterwards the group's rows are judged, and **each node's own rows
-are compared with them**, once it has had up to 30 s to catch up.
+Eight clients write to the nodes that stay and four to the leader itself, also while it is cut off: a leader that said
+yes then would promise what the others know nothing of. Afterwards the group's rows are judged, and **each node's own
+rows are compared with them**, once it has had up to 30 s to catch up.
 
 Name a fault more than once, as in `--faults crash,crash,crash`, to try it that often from the very same instant.
 
 Both use up the group they are given, so each starts with a new one. If a run is cut short, `down` removes what it left.
-They end with 0 when every copy is faithful or kept every promise, 1 when one did not, and 2 when they could not be done.
-The folder holds every write as it was sent and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in
-`copies.jsonl`.
+They end with 0 when every copy is faithful or kept every promise, 1 when one did not, and 2 when they could not be
+done. The folder holds every write as it was sent and acknowledged, in `ledger*.jsonl`, and what was found in each copy,
+in `copies.jsonl`.
 
-When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before the
-next one takes its place, and says how to get it back:
+When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before
+the next one takes its place, and says how to get it back:
 
 ```sh
 target/release/groupfork open run-2/kept-crash.json     # the same broken copy, running again
 ```
 
-`open` reads its rows again and ends with 0 when they show what was found the first time. The copy goes on running, to be
-looked at with `vx`, and can be opened as often as you like until `down` removes everything.
+`open` reads its rows again and ends with 0 when they show what was found the first time. The copy goes on running, to
+be looked at with `vx`, and can be opened as often as you like until `down` removes everything.
 
 `break --queued` writes in rqlite's queued mode, which answers before it stores.
 [rqlite documents](https://rqlite.io/docs/api/queued-writes/) "a small risk of data loss in the event that the node
@@ -84,9 +84,9 @@ target/release/groupfork open shop.json                       # that instant aga
 ```
 
 `open` starts the copies in the place of the machines the group has then. It pauses those and takes their nets away, and
-**removes them with their boot disks only once every copy runs**. If anything goes wrong before that, they get their nets
-back and run on, though connections between them may be gone. Until then both take memory. If `open` itself is cut short,
-`groupfork --group shop back` puts the machines back, or ends the change when the copies ran already.
+**removes them with their boot disks only once every copy runs**. If anything goes wrong before that, they get their
+nets back and run on, though connections between them may be gone. Until then both take memory. If `open` itself is cut
+short, `groupfork --group shop back` puts the machines back, or ends the change when the copies ran already.
 
 `down` removes everything with the label, whoever made it. Every net needs an address and no egress rules, and the boot
 disk has to be the only one when the group is frozen. To run a second demo beside the first, give `up` a `--group` and a
@@ -101,38 +101,49 @@ has it, the boot disk goes with the machine; other disks stay.
 
 ## Results
 
-One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 and 26 December 2026.
+One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 to 27 December 2026. These are
+all the runs of those days, with every version of groupfork since then.
 
 **Copies with no fault**, by rqlite's time limits (heartbeat, election and leader lease):
 
-| Limits | Faithful | Running again in (median) |
+| Limits | Faithful | Different instants |
 | --- | --- | --- |
-| 10 s | 30 of 30 | 3.2 s |
-| 5 s | 5 of 5 | 2.8 s |
-| 2 s | 35 of 35 | 2.9 s |
-| 1 s | 1 of 5 | 3.3 s |
-| 1 s, with a lease of 0.5 s | 2 of 5 | 2.8 s |
+| 10 s | 35 of 35 | 6 |
+| 5 s | 5 of 5 | 1 |
+| 2 s | 130 of 131 | 42 |
+| 1 s | 2 of 8 | 2 |
+| 1 s, with a lease of 0.5 s | 2 of 5 | 1 |
 
-Faithful means the same leader in the same term, and each of 2,001 acknowledged writes there, read through all three
-nodes. The copies at 10 s were watched for 30 s each, the others for 10 s. The copies that failed at 1 s had held an
-election; no write was lost or changed in them either. 1 s is what rqlite uses unless it is told otherwise, so **a group
-with rqlite's own limits is not copied faithfully**: this is the main limit of the method.
+Faithful means the same leader in the same term, and every acknowledged write there, read through all three nodes: about
+2,000 of them in most runs. The copies were watched for 5 to 30 s and took about 3 s to run again.
+
+Every copy that was not faithful had held an election; no write was lost or changed in any. 1 s is what rqlite uses
+unless it is told otherwise, so **a group with rqlite's own limits is not copied faithfully**: this is the main limit of
+the method.
+
+The one that failed at 2 s was the control copy of a `break`, which stopped there and tried no fault. Its cause is not
+known. Pausing all three machines took 0.9 to 1.7 s in the 14 freezes where it was measured, and a group that loses its
+leader some 2 s before the rest of it stops can elect another by itself. That freeze was the slowest of all, so this may
+be it, but 14 more freezes did not show it again. `copies.jsonl` now says how long the pausing took, as `still_in`.
 
 **Faults on the leader**, each on a copy of its own:
 
 | Fault | Times | Acknowledged writes lost |
 | --- | --- | --- |
-| Paused for 40 s | 4 | 0, 0, 0, 0 |
-| Crashed, started again after 40 s | 4 | 0, 0, 0, 0 |
-| Cut off for 40 s | 4 | 0, 0, 0, 0 |
-| Crashed, with queued writes | 10 | 16, 6, 10, 4, 4, 0, 6, 0, 4, 1 |
+| Paused for 40 s | 9 | none |
+| Crashed, started again after 40 s | 10 | none |
+| Cut off for 40 s | 12 | none |
+| Crashed, with queued writes | 17 | 16, 6, 10, 4, 4, 0, 6, 0, 4, 1, 3, 0, 0, 1, 0, 0, 6 |
 
-Each trial had 2,300 to 3,170 acknowledged writes to look for. The last row is the loss that rqlite documents, and it
-shows that a real loss is found. Three of the copies that lost writes were opened again, one of them twice, and showed the
-same writes missing every time. No loss in four trials is not proof that none can happen.
+Each trial had 1,340 to 3,289 acknowledged writes to look for. The last row is the loss that rqlite documents, and it
+shows that a real loss is found; it does not happen in every crash. Copies that lost writes were opened again, some of
+them twice, and showed the same writes missing every time. No loss in a dozen trials is not proof that none can happen.
 
-**A group that is not rqlite**: two busybox machines with one TCP connection between them, counting messages. Frozen with
-`freeze` and opened twice, the count went on from the frozen instant each time, over the same connection.
+The last 12 of these trials also compared each node's own rows with the group's, and they were the same every time. In
+the 4 cuts among them, the leader was asked for 780 writes while it was cut off and acknowledged none.
+
+**A group that is not rqlite**: two busybox machines with one TCP connection between them, counting messages. Frozen
+with `freeze` and opened twice, the count went on from the frozen instant each time, over the same connection.
 
 ## What to know before trusting it
 
