@@ -46,19 +46,22 @@ target/release/groupfork down                           # remove everything it m
 
 target/release/groupfork up
 target/release/groupfork break --out run-2              # pause, crash and cut off the leader, each on a new copy
-target/release/groupfork down
+target/release/groupfork down                           # also what `open` needs: open a kept copy before this
 ```
 
 Eight clients write to the nodes that stay and four to the leader itself, also while it is cut off: a leader that said
 yes then would promise what the others know nothing of. Afterwards the group's rows are judged, and **each node's own
 rows are compared with them**, once it has had up to 30 s to catch up.
 
-Name a fault more than once, as in `--faults crash,crash,crash`, to try it that often from the very same instant.
+Name a fault more than once, as in `--faults crash,crash,crash`, to try it that often from the very same instant. `cut`
+drops everything between the leader and the other nodes. A copy that is not faithful before its fault is written down
+and made again, up to three times. `--writes` says how many writes fill the group first, and `--settle` how many seconds
+`check` leaves a copy alone before it looks again.
 
 Both use up the group they are given, so each starts with a new one. If a run is cut short, `down` removes what it left.
-They end with 0 when every copy is faithful or kept every promise, 1 when one did not, and 2 when they could not be
-done. The folder holds every write as it was sent and acknowledged, in `ledger*.jsonl`, and what was found in each copy,
-in `copies.jsonl`.
+One that fails removes its copies itself, and originals that no copy took the place of run on. They end with 0 when
+every copy is faithful or kept every promise, 1 when one did not, and 2 when they could not be done. The folder holds
+every write as it was sent and acknowledged, in `ledger*.jsonl`, and what was found in each copy, in `copies.jsonl`.
 
 When a copy breaks a promise, or does not agree on a leader again within 90 s of the fault, `break` freezes it before
 the next one takes its place, and says how to get it back:
@@ -86,7 +89,8 @@ target/release/groupfork open shop.json                       # that instant aga
 `open` starts the copies in the place of the machines the group has then. It pauses those and takes their nets away, and
 **removes them with their boot disks only once every copy runs**. If anything goes wrong before that, they get their
 nets back and run on, though connections between them may be gone. Until then both take memory. If `open` itself is cut
-short, `groupfork --group shop back` puts the machines back, or ends the change when the copies ran already.
+short, `groupfork --group shop back` puts the machines back, or ends the change when the copies ran already. The whole
+change takes 11 to 12 s here; the time that `open` prints is the copy's alone.
 
 `down` removes everything with the label, whoever made it. Every net needs an address and no egress rules, and the boot
 disk has to be the only one when the group is frozen. To run a second demo beside the first, give `up` a `--group` and a
@@ -96,8 +100,9 @@ The machines are held until virtax says that their points are ready, about 6 s h
 instant was taken, and a machine that ran on before could put two instants in one copy. The originals feel that pause.
 rqlite with 2 s limits held an election after it, while the copies, which carry on from before it, did not.
 
-Everything groupfork makes carries the label `groupfork.group`, and it touches no machine without it. Of a machine that
-has it, the boot disk goes with the machine; other disks stay.
+Everything groupfork makes carries the label `groupfork.group`, and it touches no machine without it. Labels that begin
+with `groupfork.` are its own to change. Of a machine that has it, the boot disk goes with the machine; other disks
+stay.
 
 ## Results
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use futures_util::future::join_all;
 use virtax::Egress;
 
-use crate::host::{Failure, Host, Member, Result};
+use crate::host::{COPYING, Failure, GROUP, Host, Member, Result};
 
 /// A group as it was at one instant. Any number of copies can be made from it, one set at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,10 +132,38 @@ pub async fn resume(host: &impl Host, frozen: &Frozen) -> Result<()> {
     all(join_all(members.map(|member| host.resume(&member.was.id))).await).map(drop)
 }
 
-/// Removes every machine that is in the group now, so that its addresses are free.
+/// Removes every machine that is in the group now, so that its addresses are free, and the disks that a copy left.
 pub async fn clear(host: &impl Host, group: &str) -> Result<()> {
     let members = host.members(group).await?;
-    all(join_all(members.iter().map(|member| host.remove_machine(&member.id))).await).map(drop)
+    all(join_all(members.iter().map(|member| host.remove_machine(&member.id))).await)?;
+    sweep(host, group).await.map(drop)
+}
+
+/// Removes the disks that were made for a copy and that no machine took, and answers how many there were.
+pub async fn sweep(host: &impl Host, group: &str) -> Result<usize> {
+    let loose = host.loose_disks(group).await?;
+    all(join_all(loose.iter().map(|disk| host.remove_disk(disk))).await).map(|gone| gone.len())
+}
+
+/// A copy's machine as it is asked for: the original, marked as part of a copy that is still being made.
+fn in_the_making(was: &Member, group: &str, of: usize) -> Member {
+    let mut labels = was.labels.clone();
+    labels.insert(GROUP.into(), group.into());
+    labels.insert(COPYING.into(), of.to_string());
+    Member {
+        labels,
+        ..was.clone()
+    }
+}
+
+/// Takes that mark off a copy's machines. Once one of them is without it, the copy is whole.
+pub async fn made(host: &impl Host, machines: &[(String, Member)]) -> Result<()> {
+    let unmarking = machines.iter().map(async |(id, member)| {
+        let mut labels = member.labels.clone();
+        labels.remove(COPYING);
+        host.set_labels(id, &labels).await
+    });
+    all(join_all(unmarking).await).map(drop)
 }
 
 /// Starts a copy of every machine of a frozen group, together, at the originals' addresses. The group has to have been
@@ -156,27 +184,33 @@ pub async fn copy(host: &impl Host, frozen: &Frozen) -> Result<Vec<String>> {
             .map(|member| host.boot_disk(&member.point, &frozen.group)),
     )
     .await;
-    let made: Vec<String> = disks.iter().flatten().cloned().collect();
     let disks = match all(disks) {
         Ok(disks) => disks,
-        Err(failure) => {
-            let dropped = all(join_all(made.iter().map(|disk| host.remove_disk(disk))).await);
-            return Err(after(failure, dropped));
-        }
+        Err(failure) => return Err(after(failure, sweep(host, &frozen.group).await)),
     };
 
-    let starting = frozen.members.iter().zip(&disks);
+    let group = &frozen.group;
+    let members = frozen.members.iter();
+    let copies: Vec<Member> = members
+        .map(|member| in_the_making(&member.was, group, frozen.members.len()))
+        .collect();
+    let starting = frozen.members.iter().zip(&copies).zip(&disks);
     let started = join_all(
-        starting
-            .map(|(member, disk)| host.carry_on(&member.point, disk, &member.was, &frozen.group)),
+        starting.map(|((member, copy), disk)| host.carry_on(&member.point, disk, copy, group)),
     )
     .await;
     // A machine that was made and did not start is in the group all the same, and takes its disk with it.
-    if started.iter().any(Result::is_err) {
-        let cleared = clear(host, &frozen.group).await;
-        return Err(after(all(started).unwrap_err(), cleared));
+    let whole = match all(started) {
+        Ok(ids) => {
+            let machines: Vec<(String, Member)> = ids.iter().cloned().zip(copies).collect();
+            made(host, &machines).await.map(|()| ids)
+        }
+        Err(failure) => Err(failure),
+    };
+    match whole {
+        Ok(ids) => Ok(ids),
+        Err(failure) => Err(after(failure, clear(host, group).await)),
     }
-    all(started)
 }
 
 /// Removes the points of a frozen group. No more copies can be made of it.
@@ -207,7 +241,7 @@ pub(crate) mod tests {
         /// A machine of no group.
         pub(crate) stranger: RefCell<Option<Member>>,
         points: RefCell<Vec<String>>,
-        disks: RefCell<Vec<String>>,
+        pub(crate) disks: RefCell<Vec<String>>,
         pub(crate) asked: RefCell<Vec<String>>,
         fails: Vec<String>,
     }
@@ -220,7 +254,7 @@ pub(crate) mod tests {
                 running: true,
                 nets: vec![Net::new("eth0", "net").address(format!("10.0.0.{n}"))],
                 blocks: vec!["boot".into()],
-                labels: BTreeMap::from([("role".into(), "db".into())]),
+                labels: BTreeMap::from([("role".into(), "db".into()), (GROUP.into(), "g".into())]),
             };
             Self {
                 machines: RefCell::new((1..=3).map(node).collect()),
@@ -302,9 +336,19 @@ pub(crate) mod tests {
             Ok(everyone)
         }
         async fn set_labels(&self, machine: &str, labels: &BTreeMap<String, String>) -> Result<()> {
-            let marks = labels.contains_key(crate::host::ASIDE);
-            let what = if marks { "mark" } else { "unmark" };
-            self.ask(format!("{what} {machine}")).await?;
+            let what = if labels.contains_key(crate::host::ASIDE) {
+                "mark"
+            } else if machine.starts_with("c-") {
+                "made"
+            } else {
+                "unmark"
+            };
+            // A copy's id is not known before it is made, so that is told by its point.
+            let (what, machine_said) = match machine.rsplit_once('-') {
+                Some((point, _)) if what == "made" => (what, point),
+                _ => (what, machine),
+            };
+            self.ask(format!("{what} {machine_said}")).await?;
             self.change(machine, |machine| machine.labels.clone_from(labels));
             Ok(())
         }
@@ -380,6 +424,19 @@ pub(crate) mod tests {
             self.disks.borrow_mut().retain(|have| have != disk);
             Ok(())
         }
+        async fn loose_disks(&self, _: &str) -> Result<Vec<String>> {
+            let machines = self.machines.borrow();
+            let taken: Vec<String> = machines
+                .iter()
+                .map(|has| format!("d-of-{}", has.id))
+                .collect();
+            let disks = self.disks.borrow();
+            Ok(disks
+                .iter()
+                .filter(|disk| !taken.contains(disk))
+                .cloned()
+                .collect())
+        }
         async fn carry_on(
             &self,
             point: &str,
@@ -387,6 +444,7 @@ pub(crate) mod tests {
             like: &Member,
             _: &str,
         ) -> Result<String> {
+            self.ask(format!("create {point}")).await?;
             self.free(&like.nets)?;
             let next = self.asked.borrow().len();
             let id = format!("c-{point}-{next}");

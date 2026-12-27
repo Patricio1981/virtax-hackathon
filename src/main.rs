@@ -132,7 +132,16 @@ async fn led(database: &impl Database, machines: &[String]) -> Result<Leadership
     }
 }
 
-fn tell_apart(verdict: &Verdict) {
+/// Everything of a verdict but the losses.
+fn tell_rest(verdict: &Verdict) {
+    let others = [
+        ("changed", &verdict.changed),
+        ("there twice", &verdict.repeated),
+        ("never sent", &verdict.invented),
+    ];
+    for (what, ids) in others.iter().filter(|(_, ids)| !ids.is_empty()) {
+        println!("  {} rows {what}: {ids:?}", ids.len());
+    }
     if verdict.apart.is_empty() {
         println!("  every node has the same rows of its own");
     } else {
@@ -178,6 +187,21 @@ struct Session {
     replaced: bool,
 }
 
+/// How often a copy that is not faithful is made again before a fault is given up.
+const COPIES: u32 = 3;
+
+/// One line of the results: a copy that a fault was going to be tried on, as it was before.
+#[derive(Serialize)]
+struct Before<'a> {
+    before: &'a str,
+    /// Seconds from asking for the copies to all of them running.
+    started_in: f64,
+    still_in: Option<f64>,
+    faithful: bool,
+    /// What was not as it should be. No fault is tried on such a copy.
+    wrong: Option<String>,
+}
+
 impl Session {
     async fn begin(client: Client, name: &str, writes: u64, out: PathBuf) -> Result<Self> {
         let host = Virtax {
@@ -202,7 +226,11 @@ impl Session {
         // Made only now, so that a run that could not begin can be tried again as it was.
         std::fs::create_dir(&out).map_err(io(&out))?;
         let results = Results::create(out.join("copies.jsonl"))?;
-        database.create_table(first).await?;
+        if let Err(failure) = database.create_table(first).await {
+            // Nothing was written yet, so the same command can be given again.
+            let removed = std::fs::remove_dir_all(&out).map_err(io(&out));
+            return Err(group::after(failure, removed));
+        }
         let path = out.join("ledger.jsonl");
         let mut ledger = Ledger::create(&path).map_err(io(&path))?;
         check::fill(&database, first, &mut ledger, writes, 8).await?;
@@ -231,17 +259,9 @@ impl Session {
     /// The next copy, in the place of the originals or of the copy before it, and the seconds it took to run.
     async fn copy(&mut self) -> Result<(Vec<String>, f64)> {
         if !self.replaced {
-            return match swap::replace(&self.host, &self.frozen).await {
-                Ok((machines, took)) => {
-                    self.replaced = true;
-                    Ok((machines, took.as_secs_f64()))
-                }
-                Err(failure) => {
-                    let resumed = group::resume(&self.host, &self.frozen).await;
-                    let forgotten = group::forget(&self.host, &self.frozen).await;
-                    Err(group::after(group::after(failure, resumed), forgotten))
-                }
-            };
+            let (machines, took) = swap::replace(&self.host, &self.frozen).await?;
+            self.replaced = true;
+            return Ok((machines, took.as_secs_f64()));
         }
         // What runs now is a copy, and can be made again.
         group::clear(&self.host, &self.frozen.group).await?;
@@ -260,7 +280,7 @@ impl Session {
         for wrong in &found.wrong {
             println!("  {wrong}");
         }
-        let still_in = self.frozen.still_in.map(|took| took.as_secs_f64());
+        let still_in = self.still_in();
         if let (false, Some(took)) = (faithful, still_in) {
             println!("  the originals were all paused after {took:.1} s");
         }
@@ -274,8 +294,42 @@ impl Session {
         Ok(faithful)
     }
 
+    fn still_in(&self) -> Option<f64> {
+        self.frozen.still_in.map(|took| took.as_secs_f64())
+    }
+
+    /// A copy to try a fault on. One that is not faithful is written down and made again: what it would lose could be the
+    /// copying's own doing.
+    async fn faithful_copy(&mut self, said: &str) -> Result<()> {
+        for _ in 0..COPIES {
+            let (machines, started_in) = self.copy().await?;
+            let wrong = match check::agreed(&self.database, &machines).await {
+                Ok(led) if led == self.was => None,
+                Ok(led) => Some(format!("{} leads in term {}", led.leader, led.term)),
+                Err(Failure(why)) => Some(why),
+            };
+            if let Some(wrong) = &wrong {
+                println!("the copy for {said} is NOT faithful, so another is made: {wrong}");
+            }
+            let faithful = wrong.is_none();
+            self.results.add(&Before {
+                before: said,
+                started_in,
+                still_in: self.still_in(),
+                faithful,
+                wrong,
+            })?;
+            if faithful {
+                return Ok(());
+            }
+        }
+        Err(Failure(format!(
+            "{COPIES} copies in a row were not faithful, so {said} was not tried"
+        )))
+    }
+
     async fn fault(&mut self, said: &str, fault: Fault, mode: Mode) -> Result<bool> {
-        self.copy().await?;
+        self.faithful_copy(said).await?;
         let group = self.host.members(&self.frozen.group).await?;
         let path = self.out.join(format!("ledger-{said}.jsonl"));
         let mut ledger = Ledger::create(&path).map_err(io(&path))?;
@@ -323,7 +377,7 @@ impl Session {
             tried.leader, tried.leader_acknowledged, tried.leader_sent
         );
         if let Some(verdict) = &tried.verdict {
-            tell_apart(verdict);
+            tell_rest(verdict);
         }
         self.results.add(&tried)?;
         let kept = tried.kept();
@@ -362,36 +416,63 @@ impl Session {
         Ok(path)
     }
 
-    async fn end(self) -> Result<()> {
-        group::clear(&self.host, &self.frozen.group).await?;
+    /// Removes the copies and the points, whether or not the run went well. Originals that no copy took the place of
+    /// run on.
+    async fn end(&self) -> Result<()> {
+        let group = &self.frozen.group;
+        swap::back(&self.host, group).await?;
+        let members = self.host.members(group).await?;
+        let frozen = &self.frozen.members;
+        let original = |id: &str| frozen.iter().any(|member| member.was.id == id);
+        if members.iter().any(|member| original(&member.id)) {
+            for member in members.iter().filter(|member| !member.running) {
+                self.host.resume(&member.id).await?;
+            }
+        } else {
+            group::clear(&self.host, group).await?;
+        }
         group::forget(&self.host, &self.frozen).await
+    }
+
+    /// Ends a run, and answers what came of it.
+    async fn finish<T>(self, came: Result<T>) -> Result<T> {
+        match (came, self.end().await) {
+            (Ok(came), ended) => ended.map(|()| came),
+            (Err(failure), ended) => Err(group::after(failure, ended)),
+        }
     }
 }
 
 async fn check(mut session: Session, copies: u32, settle: Duration) -> Result<bool> {
-    let mut faithful = 0;
-    for copy in 1..=copies {
-        faithful += u32::from(session.control(copy, settle).await?);
-    }
-    session.end().await?;
+    let looked = async {
+        let mut faithful = 0;
+        for copy in 1..=copies {
+            faithful += u32::from(session.control(copy, settle).await?);
+        }
+        Ok(faithful)
+    };
+    let looked = looked.await;
+    let faithful = session.finish(looked).await?;
     println!("{faithful} of {copies} copies are faithful");
     Ok(copies > 0 && faithful == copies)
 }
 
 async fn break_it(mut session: Session, faults: &[Fault], mode: Mode) -> Result<bool> {
-    // Without a faithful copy to compare with, a loss could be the copying's own doing.
-    if !session.control(1, Duration::from_secs(30)).await? {
-        session.end().await?;
-        return Err(Failure(
-            "the control copy is not faithful, so no fault was tried".into(),
-        ));
-    }
-    let mut kept = true;
-    for (said, fault) in fault::names(faults).iter().zip(faults) {
-        kept &= session.fault(said, *fault, mode).await?;
-    }
-    session.end().await?;
-    Ok(kept)
+    let tried = async {
+        // Without a faithful copy to compare with, a loss could be the copying's own doing.
+        if !session.control(1, Duration::from_secs(30)).await? {
+            return Err(Failure(
+                "the control copy is not faithful, so no fault was tried".into(),
+            ));
+        }
+        let mut kept = true;
+        for (said, fault) in fault::names(faults).iter().zip(faults) {
+            kept &= session.fault(said, *fault, mode).await?;
+        }
+        Ok(kept)
+    };
+    let tried = tried.await;
+    session.finish(tried).await
 }
 
 /// Freezes a group into a file, and lets it run on whether or not that worked.
@@ -470,7 +551,7 @@ async fn open(client: Client, group: Option<&str>, path: &Path) -> Result<bool> 
                 verdict.promises,
                 verdict.lost
             );
-            tell_apart(&verdict);
+            tell_rest(&verdict);
             Some(verdict)
         }
         Err(why) => {
@@ -509,10 +590,14 @@ async fn back(client: Client, group: &str) -> Result<bool> {
         Back::LetGo => {
             println!("the copy ran already; what it replaced in group {group} is removed")
         }
+        Back::Swept => println!("part of a copy was left in group {group}, and is removed"),
     }
     for member in host.members(group).await? {
         if !member.running {
-            println!("{} is not running, as before", member.name);
+            println!(
+                "{} is not running; if it was paused, `vx machine resume {}` lets it run on",
+                member.name, member.id
+            );
         }
     }
     Ok(true)

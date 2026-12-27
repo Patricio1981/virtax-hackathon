@@ -2,7 +2,7 @@
 //!
 //! The copy is written against [`Host`] so that its order and its way back from a failure are tested without a server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use tokio_stream::StreamExt;
@@ -14,6 +14,9 @@ pub const GROUP: &str = "groupfork.group";
 /// The label of a machine that made way for a copy and is not removed yet, and how the labels begin that say what nets
 /// it had.
 pub const ASIDE: &str = "groupfork.aside";
+
+/// The label of a copy's machines until all of them run, and of its disks. On a machine it says how many there are to be.
+pub const COPYING: &str = "groupfork.copying";
 
 pub type Result<T, E = Failure> = std::result::Result<T, E>;
 
@@ -90,6 +93,8 @@ pub trait Host {
     /// A new boot disk from the point's.
     async fn boot_disk(&self, point: &str, group: &str) -> Result<String>;
     async fn remove_disk(&self, disk: &str) -> Result<()>;
+    /// The disks that were made for copies of the group and that no machine has.
+    async fn loose_disks(&self, group: &str) -> Result<Vec<String>>;
     /// Makes a machine that carries on from the point, and waits until it runs.
     async fn carry_on(&self, point: &str, disk: &str, like: &Member, group: &str)
     -> Result<String>;
@@ -252,13 +257,35 @@ impl Host for Virtax {
         let boot = taken
             .disk("boot")
             .ok_or_else(|| Failure(format!("point {point} has no boot disk")))?;
-        let copy = self.client.disk(boot).copy().label(GROUP, group);
+        let copy = self
+            .client
+            .disk(boot)
+            .copy()
+            .label(GROUP, group)
+            .label(COPYING, "disk");
         Ok(copy.wait().await?.id.to_string())
     }
 
     async fn remove_disk(&self, disk: &str) -> Result<()> {
         self.client.disk(disk).remove().await?;
         Ok(())
+    }
+
+    async fn loose_disks(&self, group: &str) -> Result<Vec<String>> {
+        // The disks are read first: one that a machine is given in between is then seen to have it.
+        let disks = self.client.disks().list().label(GROUP, group).await?;
+        let machines = self.client.machines().list().await?;
+        let taken: BTreeSet<String> = machines
+            .iter()
+            .flat_map(|machine| machine.shape.blocks())
+            .map(|block| block.disk.to_string())
+            .collect();
+        Ok(disks
+            .into_iter()
+            .filter(|disk| disk.labels.contains_key(COPYING) && !disk.frozen)
+            .map(|disk| disk.id.to_string())
+            .filter(|disk| !taken.contains(disk))
+            .collect())
     }
 
     async fn carry_on(

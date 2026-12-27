@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use futures_util::future::join_all;
 use virtax::{Egress, Net};
 
-use crate::group::{Frozen, after, all, clear, copy};
-use crate::host::{ASIDE, Failure, Host, Member, Result};
+use crate::group::{Frozen, after, all, copy, made, sweep};
+use crate::host::{ASIDE, COPYING, Failure, Host, Member, Result};
 
 /// What the mark says of a machine that ran when it was set aside.
 const RAN: &str = "ran";
@@ -74,9 +74,11 @@ fn net(name: &str, said: &str) -> Result<Net> {
     Ok(net)
 }
 
-fn marked(member: &Member) -> Result<BTreeMap<String, String>> {
+/// `held` are the machines that were running until this run paused them to freeze them.
+fn marked(member: &Member, held: &BTreeSet<&str>) -> Result<BTreeMap<String, String>> {
     let mut labels = member.labels.clone();
-    let ran = if member.running { RAN } else { STILL };
+    let ran = member.running || held.contains(member.id.as_str());
+    let ran = if ran { RAN } else { STILL };
     labels.insert(ASIDE.into(), ran.into());
     for net in &member.nets {
         labels.insert(key(&net.name), words(net)?);
@@ -103,8 +105,9 @@ async fn aside(host: &impl Host, group: &str) -> Result<Vec<Member>> {
 }
 
 /// Every machine is marked before any is touched, so a machine without a net says that all of them have their mark.
-async fn set_aside(host: &impl Host, members: &[Member]) -> Result<()> {
-    let marks = members.iter().map(marked).collect::<Result<Vec<_>>>()?;
+async fn set_aside(host: &impl Host, members: &[Member], held: &BTreeSet<&str>) -> Result<()> {
+    let marks = members.iter().map(|member| marked(member, held));
+    let marks = marks.collect::<Result<Vec<_>>>()?;
     let marking = members.iter().zip(&marks);
     all(join_all(marking.map(|(member, mark)| host.set_labels(&member.id, mark))).await)?;
     let running = members.iter().filter(|member| member.running);
@@ -170,7 +173,8 @@ async fn all_there(host: &impl Host, frozen: &Frozen) -> Result<()> {
 /// them may be gone, since they were without their nets for a while.
 pub async fn replace(host: &impl Host, frozen: &Frozen) -> Result<(Vec<String>, Duration)> {
     let group = &frozen.group;
-    if !aside(host, group).await?.is_empty() {
+    let half_done = |member: &Member| member.is_aside() || member.labels.contains_key(COPYING);
+    if host.everyone(group).await?.iter().any(half_done) {
         return Err(Failure(format!(
             "an earlier run on group {group} was cut short; end it with `groupfork --group {group} back`"
         )));
@@ -179,8 +183,16 @@ pub async fn replace(host: &impl Host, frozen: &Frozen) -> Result<(Vec<String>, 
     all_there(host, frozen).await.map_err(unchanged)?;
 
     let members = host.members(group).await?;
+    let held = match frozen.still_in {
+        Some(_) => frozen
+            .members
+            .iter()
+            .map(|member| member.was.id.as_str())
+            .collect(),
+        None => BTreeSet::new(),
+    };
     let mut began = Instant::now();
-    let copied = match set_aside(host, &members).await {
+    let copied = match set_aside(host, &members, &held).await {
         Ok(()) => {
             began = Instant::now();
             copy(host, frozen).await
@@ -192,7 +204,8 @@ pub async fn replace(host: &impl Host, frozen: &Frozen) -> Result<(Vec<String>, 
         Ok(machines) => match let_go(host, group).await {
             Ok(()) => Ok((machines, took)),
             Err(Failure(why)) => Err(Failure(format!(
-                "the copy runs, and the machines it replaced could not all be removed: {why}"
+                "the copy runs, and the machines it replaced could not all be removed: {why}; \
+                 `groupfork --group {group} back` tries again"
             ))),
         },
         Err(Failure(why)) => match put_back(host, group).await {
@@ -219,26 +232,57 @@ pub enum Back {
     PutBack,
     /// The copy ran already, and what it replaced is removed.
     LetGo,
+    /// Part of a copy was there and nothing it was to replace. It is removed.
+    Swept,
+}
+
+/// Whether all of a copy ran, going by the marks it has left. Its machines lose their mark once all of them run, so one
+/// without it says as much for the others.
+fn whole(copies: &[Member]) -> bool {
+    let of = copies.iter().find_map(|member| member.labels.get(COPYING));
+    let Some(of) = of else {
+        return !copies.is_empty();
+    };
+    copies
+        .iter()
+        .any(|member| !member.labels.contains_key(COPYING))
+        || (*of == copies.len().to_string() && copies.iter().all(|member| member.running))
 }
 
 /// Ends a [`replace`] that was cut short, wherever that was.
 pub async fn back(host: &impl Host, group: &str) -> Result<Back> {
-    let aside = aside(host, group).await?;
-    if aside.is_empty() {
-        return Ok(Back::Nothing);
-    }
-    if aside
+    let everyone = host.everyone(group).await?;
+    let (aside, others): (Vec<Member>, Vec<Member>) =
+        everyone.into_iter().partition(Member::is_aside);
+    let missing = aside.iter().map(missing).collect::<Result<Vec<_>>>()?;
+    let is_done = |member: &Member| member.labels.get(ASIDE).is_some_and(|mark| mark == DONE);
+    // A copy is begun only once every machine it replaces is marked and has no net. Before that, a machine without a
+    // mark is the group's own.
+    let begun = others
         .iter()
-        .any(|member| member.labels.get(ASIDE).is_some_and(|mark| mark == DONE))
-    {
+        .any(|member| member.labels.contains_key(COPYING))
+        || missing.iter().any(|nets| !nets.is_empty());
+    if aside.iter().any(is_done) || (begun && whole(&others)) {
+        let copies: Vec<(String, Member)> = others
+            .into_iter()
+            .filter(|member| member.labels.contains_key(COPYING))
+            .map(|member| (member.id.clone(), member))
+            .collect();
+        made(host, &copies).await?;
         let_go(host, group).await?;
         return Ok(Back::LetGo);
     }
-    let missing = aside.iter().map(missing).collect::<Result<Vec<_>>>()?;
-    // Where one is without a net, all of them have their mark, so what has none is of the copy. Where none is, the
-    // rest are the group's own.
-    if missing.iter().any(|nets| !nets.is_empty()) {
-        clear(host, group).await?;
+    let part = others
+        .iter()
+        .filter(|member| member.labels.contains_key(COPYING));
+    let part = all(join_all(part.map(|member| host.remove_machine(&member.id))).await)?;
+    let swept = part.len() + sweep(host, group).await?;
+    if aside.is_empty() {
+        return Ok(if swept > 0 {
+            Back::Swept
+        } else {
+            Back::Nothing
+        });
     }
     put_back(host, group).await?;
     Ok(Back::PutBack)
@@ -252,7 +296,7 @@ mod tests {
 
     use super::*;
     use crate::group::tests::Fake;
-    use crate::group::{forget, freeze, resume};
+    use crate::group::{clear, forget, freeze, resume};
 
     async fn frozen_and_running(host: &Fake) -> (Frozen, Vec<Member>) {
         let frozen = freeze(host, "g").await.unwrap();
@@ -285,6 +329,8 @@ mod tests {
             "pause m2",
             "unplug m2",
             "disk p-m2",
+            "create p-m2",
+            "made c-p-m2",
             "start p-m1",
             "start p-m2",
         ] {
@@ -294,6 +340,7 @@ mod tests {
             let Failure(why) = replace(&host, &frozen).await.unwrap_err();
             assert!(why.contains(&format!("{call} failed")), "{why}");
             assert_eq!(host.everyone("g").await.unwrap(), before, "{call}");
+            assert!(host.disks.borrow().is_empty(), "{call}");
         }
     }
 
@@ -378,6 +425,7 @@ mod tests {
                 "after {steps} steps: {now:?}"
             );
             assert_eq!(now.len(), 3, "after {steps} steps");
+            assert!(host.loose_disks("g").await.unwrap().is_empty());
             assert!(
                 now.iter()
                     .all(|member| member.running && !member.is_aside())
@@ -390,6 +438,61 @@ mod tests {
             }
         }
         ends
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_whole_copy_is_never_removed_for_what_it_replaced() {
+        let host = Fake::with_three_nodes();
+        let (frozen, _) = frozen_and_running(&host).await;
+        let members = host.members("g").await.unwrap();
+        // Cut after the copy ran and before the machines it replaces were told so.
+        set_aside(&host, &members, &BTreeSet::new()).await.unwrap();
+        copy(&host, &frozen).await.unwrap();
+        assert_eq!(back(&host, "g").await.unwrap(), Back::LetGo);
+        let now = host.everyone("g").await.unwrap();
+        assert!(now.len() == 3 && now.iter().all(|member| member.id.starts_with("c-")));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn part_of_a_copy_that_replaces_nothing_is_swept() {
+        let mut ends = BTreeSet::new();
+        for steps in 0..40 {
+            let host = Fake::with_three_nodes();
+            let (frozen, _) = frozen_and_running(&host).await;
+            clear(&host, "g").await.unwrap();
+            {
+                let mut run = pin!(replace(&host, &frozen));
+                for _ in 0..steps {
+                    if poll_fn(|context| Poll::Ready(run.as_mut().poll(context)))
+                        .await
+                        .is_ready()
+                    {
+                        break;
+                    }
+                }
+            }
+            let how = back(&host, "g").await.unwrap();
+            let now = host.everyone("g").await.unwrap();
+            assert!(now.is_empty() || now.len() == 3, "after {steps} steps");
+            assert_eq!(now.is_empty(), host.disks.borrow().is_empty());
+            assert!(
+                now.iter()
+                    .all(|member| !member.labels.contains_key(COPYING))
+            );
+            assert_eq!(back(&host, "g").await.unwrap(), Back::Nothing);
+            ends.insert(format!("{how:?}"));
+        }
+        assert_eq!(ends, ["LetGo", "Nothing", "Swept"].map(String::from).into());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn originals_that_were_frozen_just_now_run_again() {
+        let mut host = Fake::with_three_nodes();
+        let before = host.everyone("g").await.unwrap();
+        let frozen = freeze(&host, "g").await.unwrap();
+        host = host.failing("start p-m2");
+        assert!(replace(&host, &frozen).await.is_err());
+        assert_eq!(host.everyone("g").await.unwrap(), before);
     }
 
     #[test]
