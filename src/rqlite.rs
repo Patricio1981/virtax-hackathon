@@ -39,6 +39,8 @@ pub trait Database {
     async fn write(&self, machine: &str, id: u64, value: &str, mode: Mode) -> Result<()>;
     /// Every row, read through the leader and a majority, whichever machine is asked.
     async fn rows(&self, machine: &str) -> Result<Vec<(u64, String)>>;
+    /// Every row this machine has itself, whatever the others have.
+    async fn own_rows(&self, machine: &str) -> Result<Vec<(u64, String)>>;
 }
 
 pub struct Rqlite {
@@ -70,16 +72,22 @@ impl Database for Rqlite {
     }
 
     async fn rows(&self, machine: &str) -> Result<Vec<(u64, String)>> {
-        let body = json!(["SELECT id, value FROM promises ORDER BY id"]);
-        rows(
-            &self
-                .ask(machine, "POST", "/db/query?level=strong", Some(body))
-                .await?,
-        )
+        self.read(machine, "strong").await
+    }
+
+    async fn own_rows(&self, machine: &str) -> Result<Vec<(u64, String)>> {
+        self.read(machine, "none").await
     }
 }
 
 impl Rqlite {
+    /// Reads every row at one of rqlite's levels of consistency.
+    async fn read(&self, machine: &str, level: &str) -> Result<Vec<(u64, String)>> {
+        let path = format!("/db/query?level={level}");
+        let body = json!(["SELECT id, value FROM promises ORDER BY id, value"]);
+        rows(&self.ask(machine, "POST", &path, Some(body)).await?)
+    }
+
     async fn ask(
         &self,
         machine: &str,

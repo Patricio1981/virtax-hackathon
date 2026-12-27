@@ -48,6 +48,10 @@ target/release/groupfork break --out run-2              # pause, crash and cut o
 target/release/groupfork down
 ```
 
+Eight clients write to the nodes that stay and four to the leader itself, also while it is cut off: a leader that said yes
+then would promise what the others know nothing of. Afterwards the group's rows are judged, and **each node's own rows
+are compared with them**, once it has had up to 30 s to catch up.
+
 Name a fault more than once, as in `--faults crash,crash,crash`, to try it that often from the very same instant.
 
 Both use up the group they are given, so each starts with a new one. If a run is cut short, `down` removes what it left. They end with 0 when every copy is faithful or

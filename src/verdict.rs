@@ -17,6 +17,9 @@ pub struct Verdict {
     pub repeated: Vec<u64>,
     /// There, and never sent.
     pub invented: Vec<u64>,
+    /// The machines whose own rows are not the ones the group answers with, and did not become so.
+    #[serde(default)]
+    pub apart: Vec<String>,
     /// Sent, never acknowledged, and there. Allowed: the client was promised nothing.
     pub unacknowledged_but_kept: usize,
     /// How many acknowledged writes were looked for. A verdict over none proves nothing.
@@ -31,6 +34,7 @@ impl Verdict {
             && self.changed.is_empty()
             && self.repeated.is_empty()
             && self.invented.is_empty()
+            && self.apart.is_empty()
     }
 }
 

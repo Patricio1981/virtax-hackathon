@@ -14,7 +14,7 @@ use groupfork::ledger::{History, Ledger};
 use groupfork::rqlite::{Database, Leadership, Mode, Rqlite};
 use groupfork::swap::{self, Back};
 use groupfork::trial::{Plan, Tried, trial};
-use groupfork::verdict::judge;
+use groupfork::verdict::{Verdict, judge};
 use serde::Serialize;
 use virtax::Client;
 
@@ -126,6 +126,17 @@ async fn led(database: &impl Database, machines: &[String]) -> Result<Leadership
             Err(failure) if Instant::now() > until => return Err(failure),
             Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
         }
+    }
+}
+
+fn tell_apart(verdict: &Verdict) {
+    if verdict.apart.is_empty() {
+        println!("  every node has the same rows of its own");
+    } else {
+        println!(
+            "  NOT the same rows as the group: {}",
+            verdict.apart.join(", ")
+        );
     }
 }
 
@@ -268,6 +279,8 @@ impl Session {
             recovery: Duration::from_secs(90),
             // Enough that rqlite's queue, which it empties every 50 ms, is hardly ever empty.
             clients: if mode == Mode::Queued { 32 } else { 8 },
+            // Every queued write goes to the leader already.
+            to_leader: if mode == Mode::Queued { 0 } else { 4 },
             patience: Duration::from_secs(5),
             every: Duration::from_millis(50),
             after_failure: Duration::from_millis(500),
@@ -296,6 +309,13 @@ impl Session {
                 "{said} {}: the group did NOT recover within {:?}, so its rows could not be read",
                 tried.leader, plan.recovery
             ),
+        }
+        println!(
+            "  asked during the fault, {} acknowledged {} of {} writes",
+            tried.leader, tried.leader_acknowledged, tried.leader_sent
+        );
+        if let Some(verdict) = &tried.verdict {
+            tell_apart(verdict);
         }
         self.results.add(&tried)?;
         let kept = tried.kept();
@@ -426,19 +446,23 @@ async fn open(client: Client, group: Option<&str>, path: &Path) -> Result<bool> 
     let Some(finding) = kept.finding else {
         return Ok(true);
     };
-    let first = machines
-        .first()
-        .ok_or_else(|| Failure(format!("{} names no machine", path.display())))?;
     let verdict = match led(&database, &machines).await {
         Ok(now) => {
             println!("{} leads in term {}", now.leader, now.term);
-            let verdict = judge(&history, &database.rows(first).await?);
+            let (rows, apart) = check::settled(&database, &machines).await?;
+            let mut verdict = judge(&history, &rows);
+            for member in host.members(&kept.group).await? {
+                if apart.iter().any(|at| machines[*at] == member.id) {
+                    verdict.apart.push(member.name);
+                }
+            }
             println!(
                 "{} of {} promises lost: {:?}",
                 verdict.lost.len(),
                 verdict.promises,
                 verdict.lost
             );
+            tell_apart(&verdict);
             Some(verdict)
         }
         Err(why) => {

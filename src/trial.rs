@@ -6,7 +6,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use serde::Serialize;
 
-use crate::check::{again, agreed, value};
+use crate::check::{agreed, settled, value};
 use crate::fault::Fault;
 use crate::host::{Failure, Host, Member, Result};
 use crate::ledger::{History, Ledger};
@@ -25,6 +25,9 @@ pub struct Plan {
     /// How many clients write at once. One alone waits for each answer, so it leaves next to nothing under way for a
     /// fault to catch.
     pub clients: usize,
+    /// How many more write to the leader itself, the fault notwithstanding. A leader that is cut off and says yes makes
+    /// a promise that the others know nothing of.
+    pub to_leader: usize,
     /// How long a client waits for an answer before it goes on without one.
     pub patience: Duration,
     /// Between one write of a client and its next, and after one that was not acknowledged.
@@ -44,6 +47,9 @@ pub struct Tried {
     /// Writes sent during the trial, and how many of them were acknowledged. The rest promise nothing.
     pub sent: u64,
     pub acknowledged: u64,
+    /// Of those, the ones sent to the leader while the fault lasted, and how many it acknowledged before it ended.
+    pub leader_sent: u64,
+    pub leader_acknowledged: u64,
     /// Nothing when the group did not recover: no row can be read from it then, so none can be called lost.
     pub verdict: Option<Verdict>,
 }
@@ -62,6 +68,8 @@ struct Written<'a> {
     last: u64,
     sent: u64,
     acknowledged: u64,
+    leader_sent: u64,
+    leader_acknowledged: u64,
 }
 
 fn unrecorded(error: std::io::Error) -> Failure {
@@ -113,7 +121,7 @@ pub async fn trial(
         .find(|member| member.name == led.leader)
         .ok_or_else(|| Failure(format!("no machine of the group is called {}", led.leader)))?;
     // A queued write waits in the machine that took it, so only the leader's own can go down with it. A normal write
-    // has to outlive the leader, so it is asked of the machines that stay.
+    // has to outlive the leader, so most are asked of the machines that stay.
     let asked: Vec<&str> = match plan.mode {
         Mode::Queued => vec![&leader.id],
         Mode::Normal => {
@@ -129,19 +137,25 @@ pub async fn trial(
         last,
         sent: 0,
         acknowledged: 0,
+        leader_sent: 0,
+        leader_acknowledged: 0,
     });
     let over = Cell::new(false);
+    let lasting = Cell::new(false);
     // The borrows end before anything is waited for, so the clients never find the ledger taken.
-    let client = async |number: usize| -> Result<()> {
+    let client = async |asked: &[&str], number: usize| -> Result<()> {
         for machine in asked.iter().cycle().skip(number) {
             if over.get() {
                 break;
             }
             let id = written.borrow_mut().next()?;
             let text = value(id);
+            let alone = *machine == leader.id && lasting.get();
+            written.borrow_mut().leader_sent += u64::from(alone);
             let write = database.write(machine, id, &text, plan.mode);
             if matches!(tokio::time::timeout(plan.patience, write).await, Ok(Ok(()))) {
                 written.borrow_mut().acknowledge(id)?;
+                written.borrow_mut().leader_acknowledged += u64::from(alone && lasting.get());
                 tokio::time::sleep(plan.every).await;
             } else {
                 tokio::time::sleep(plan.after_failure).await;
@@ -149,12 +163,17 @@ pub async fn trial(
         }
         Ok(())
     };
-    let writing = join_all((0..plan.clients).map(client));
+    let only_leader = [leader.id.as_str()];
+    let clients = (0..plan.clients).map(|number| client(&asked, number));
+    let stubborn = (0..plan.to_leader).map(|number| client(&only_leader, number));
+    let writing = join_all(clients.chain(stubborn));
     let breaking = async {
         tokio::time::sleep(plan.before).await;
         let done = async {
             plan.fault.begin(host, &leader.id, group).await?;
+            lasting.set(true);
             tokio::time::sleep(plan.lasts).await;
+            lasting.set(false);
             plan.fault.end(host, &leader.id, group).await
         };
         let done = done.await;
@@ -177,8 +196,10 @@ pub async fn trial(
     let led_after = tokio::time::timeout(plan.recovery, recovered).await.ok();
     let verdict = match led_after {
         Some(_) => {
-            let rows = again(async || database.rows(&machines[0]).await).await?;
-            Some(judge(&written.history, &rows))
+            let (rows, apart) = settled(database, &machines).await?;
+            let mut verdict = judge(&written.history, &rows);
+            verdict.apart = apart.iter().map(|at| group[*at].name.clone()).collect();
+            Some(verdict)
         }
         None => None,
     };
@@ -189,6 +210,8 @@ pub async fn trial(
         led_after,
         sent: written.sent,
         acknowledged: written.acknowledged,
+        leader_sent: written.leader_sent,
+        leader_acknowledged: written.leader_acknowledged,
         verdict,
     })
 }
@@ -211,6 +234,10 @@ mod tests {
         stays_down: bool,
         /// Forgets one stored row, as a broken database would.
         forgets: Option<u64>,
+        /// Says yes to what a leader that is cut off is asked, and stores it nowhere else.
+        split: bool,
+        /// Its own rows in the first machine lack the first one.
+        strays: bool,
     }
 
     impl<'a> Cluster<'a> {
@@ -223,6 +250,8 @@ mod tests {
                 hangs: false,
                 stays_down: false,
                 forgets: None,
+                split: false,
+                strays: false,
             }
         }
 
@@ -230,6 +259,11 @@ mod tests {
             let asked = self.host.asked.borrow();
             let last = asked.iter().rev().find(|call| call.ends_with(" m2"));
             last.is_some_and(|call| call.starts_with("pause"))
+        }
+
+        fn is_cut(&self) -> bool {
+            let asked = self.host.asked.borrow();
+            asked.last().is_some_and(|call| call.contains("route add"))
         }
 
         fn crashed(&self) -> bool {
@@ -258,6 +292,9 @@ mod tests {
             if self.hangs && self.paused() {
                 std::future::pending::<()>().await;
             }
+            if self.split && machine == "m2" && self.is_cut() {
+                return Ok(());
+            }
             match mode {
                 Mode::Normal => self.stored.borrow_mut().push((id, value.into())),
                 Mode::Queued if self.crashed() => {
@@ -281,6 +318,11 @@ mod tests {
                 .filter(|(id, _)| Some(*id) != self.forgets)
                 .collect())
         }
+        async fn own_rows(&self, machine: &str) -> Result<Vec<(u64, String)>> {
+            let rows = self.rows(machine).await?;
+            let without = usize::from(self.strays && machine == "m1");
+            Ok(rows.into_iter().skip(without).collect())
+        }
     }
 
     async fn run(host: &Fake, cluster: &Cluster<'_>, fault: Fault, mode: Mode) -> Result<Tried> {
@@ -302,6 +344,7 @@ mod tests {
             lasts: Duration::from_secs(40),
             recovery: Duration::from_secs(60),
             clients: 3,
+            to_leader: if mode == Mode::Normal { 1 } else { 0 },
             patience: Duration::from_secs(5),
             every: Duration::from_millis(100),
             after_failure: Duration::from_millis(500),
@@ -345,8 +388,8 @@ mod tests {
             .unwrap();
         let unanswered = tried.sent - tried.acknowledged;
         assert!(
-            (18..=24).contains(&unanswered),
-            "three clients, 40 s, 5.5 s each: {unanswered}"
+            (24..=32).contains(&unanswered),
+            "four clients, 40 s, 5.5 s each: {unanswered}"
         );
         assert!(tried.kept(), "what was not answered promised nothing");
     }
@@ -360,6 +403,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tried.verdict.unwrap().lost, [77]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_that_says_yes_while_it_is_cut_off_is_found() {
+        let host = Fake::with_three_nodes();
+        let mut cluster = Cluster::over(&host);
+        cluster.split = true;
+        let tried = run(&host, &cluster, Fault::Cut, Mode::Normal)
+            .await
+            .unwrap();
+        assert!(tried.leader_acknowledged > 100, "{tried:?}");
+        let lost = tried.verdict.unwrap().lost.len() as u64;
+        assert!(lost >= tried.leader_acknowledged, "{lost}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_stays_apart_is_named() {
+        let host = Fake::with_three_nodes();
+        let mut cluster = Cluster::over(&host);
+        cluster.strays = true;
+        let tried = run(&host, &cluster, Fault::Pause, Mode::Normal)
+            .await
+            .unwrap();
+        assert!(!tried.kept());
+        let verdict = tried.verdict.unwrap();
+        assert_eq!(verdict.apart, ["node-1"]);
+        assert!(verdict.lost.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

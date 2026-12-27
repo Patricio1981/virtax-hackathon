@@ -16,6 +16,8 @@ use crate::verdict::{Verdict, judge};
 /// drop for a moment, and that is not the copy's doing.
 const ASKED: u32 = 5;
 const BETWEEN: Duration = Duration::from_secs(2);
+/// How long a machine that is behind the others is given to catch up.
+const CATCH_UP: Duration = Duration::from_secs(30);
 
 pub(crate) async fn again<T>(mut ask: impl AsyncFnMut() -> Result<T>) -> Result<T> {
     for _ in 1..ASKED {
@@ -43,6 +45,35 @@ pub async fn agreed(database: &impl Database, machines: &[String]) -> Result<Lea
         _ => Err(Failure(format!(
             "the machines do not agree on who leads: {said:?}"
         ))),
+    }
+}
+
+/// The rows the group answers with, and which of the machines, by their place in `machines`, have others of their own.
+///
+/// A machine may be behind for a moment, and a write nobody answered may still arrive, so all of them are read again
+/// until they are the same or have had time enough to be.
+pub async fn settled(
+    database: &impl Database,
+    machines: &[String],
+) -> Result<(Vec<(u64, String)>, Vec<usize>)> {
+    let first = machines
+        .first()
+        .ok_or_else(|| Failure("there is no machine to ask".into()))?;
+    let until = tokio::time::Instant::now() + CATCH_UP;
+    loop {
+        let rows = again(async || database.rows(first).await).await?;
+        let own = machines
+            .iter()
+            .map(|machine| again(async || database.own_rows(machine).await));
+        let own = join_all(own)
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
+        let apart: Vec<usize> = (0..own.len()).filter(|at| own[*at] != rows).collect();
+        if apart.is_empty() || tokio::time::Instant::now() >= until {
+            return Ok((rows, apart));
+        }
+        tokio::time::sleep(BETWEEN).await;
     }
 }
 
@@ -116,7 +147,7 @@ impl Found {
 }
 
 /// Checks a copy nothing was done to: the same leader in the same term, at once and after `settle`; every promise
-/// kept, read through every machine; and a new write taken.
+/// kept, read through every machine; the same rows in each machine's own database; and a new write taken.
 pub async fn control(
     database: &impl Database,
     machines: &[String],
@@ -164,6 +195,12 @@ pub async fn control(
         }
         found.verdicts.push(verdict);
     }
+    if let Some((_, apart)) = found.told(settled(database, machines).await) {
+        for at in apart {
+            let why = format!("{} has other rows than the group", machines[at]);
+            found.wrong.push(why);
+        }
+    }
     let later = agreed(database, machines).await;
     found.led_later = found.led("later", later, was);
     found
@@ -182,6 +219,8 @@ mod tests {
         /// How many of the next questions fail, as when the way there drops.
         drops: Cell<u32>,
         takes_writes: bool,
+        /// How many more times m2 is read without its last row.
+        behind: Cell<u32>,
     }
 
     impl Healthy {
@@ -198,6 +237,7 @@ mod tests {
                     term: Cell::new(2),
                     drops: Cell::new(0),
                     takes_writes: true,
+                    behind: Cell::new(0),
                 },
                 history,
             )
@@ -236,6 +276,14 @@ mod tests {
             self.reached()?;
             Ok(self.rows.borrow().clone())
         }
+        async fn own_rows(&self, machine: &str) -> Result<Vec<(u64, String)>> {
+            let mut rows = self.rows(machine).await?;
+            if machine == "m2" && self.behind.get() > 0 {
+                self.behind.set(self.behind.get() - 1);
+                rows.pop();
+            }
+            Ok(rows)
+        }
     }
 
     async fn check(database: &Healthy, history: &History) -> Found {
@@ -270,6 +318,17 @@ mod tests {
             !check(&database, &history).await.wrong.is_empty(),
             "one that never answers is"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_may_be_behind_and_may_not_stay_there() {
+        let (database, history) = Healthy::with(20);
+        database.behind.set(3);
+        assert!(check(&database, &history).await.wrong.is_empty());
+        let (database, history) = Healthy::with(20);
+        database.behind.set(u32::MAX);
+        let found = check(&database, &history).await;
+        assert_eq!(found.wrong, ["m2 has other rows than the group"]);
     }
 
     #[tokio::test(start_paused = true)]
