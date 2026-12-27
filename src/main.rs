@@ -649,13 +649,13 @@ async fn back(client: Client, group: &str) -> Result<bool> {
 }
 
 async fn run(cli: Cli) -> Result<bool> {
-    let client = Client::from_env().await?;
     let group = cli.group.as_deref().unwrap_or("groupfork-demo");
     // The group of an `open` is in its file.
     let _alone = match &cli.what {
         What::Open { .. } => None,
         _ => Some(alone(group)?),
     };
+    let client = Client::from_env().await?;
     match cli.what {
         What::Up {
             range,
