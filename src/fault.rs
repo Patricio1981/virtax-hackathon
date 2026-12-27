@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 
 use serde::Serialize;
 
+use crate::group::after;
 use crate::host::{Failure, Host, Member, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
@@ -63,10 +64,11 @@ impl Fault {
                 }
                 for (at, address) in others.iter().enumerate() {
                     if let Err(failure) = route(host, leader, "add", *address).await {
+                        let mut undone = Ok(());
                         for cut in &others[..at] {
-                            route(host, leader, "del", *cut).await?;
+                            undone = undone.and(route(host, leader, "del", *cut).await);
                         }
-                        return Err(failure);
+                        return Err(after(failure, undone));
                     }
                 }
                 Ok(())

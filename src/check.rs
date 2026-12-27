@@ -98,12 +98,17 @@ pub async fn fill(
                 .write(machine, *id, &value(*id), Mode::Normal)
                 .await
         });
+        let mut refused = Ok(());
         for (id, written) in ids.iter().zip(join_all(writes).await) {
-            written.map_err(|failure| {
-                Failure(format!("write {id} was not acknowledged: {failure}"))
-            })?;
-            ledger.acknowledged(*id).map_err(recorded)?;
+            match written {
+                Ok(()) => ledger.acknowledged(*id).map_err(recorded)?,
+                Err(why) => {
+                    let why = Failure(format!("write {id} was not acknowledged: {why}"));
+                    refused = refused.and(Err(why));
+                }
+            }
         }
+        refused?;
     }
     Ok(())
 }

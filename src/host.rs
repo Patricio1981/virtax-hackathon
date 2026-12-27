@@ -312,6 +312,7 @@ impl Host for Virtax {
 }
 
 /// The addresses of a group's machines, by machine name.
+#[cfg(test)]
 pub fn addresses(members: &[Member]) -> BTreeMap<String, Vec<String>> {
     let of = |member: &Member| {
         member

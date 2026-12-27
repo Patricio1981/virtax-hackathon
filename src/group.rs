@@ -53,6 +53,11 @@ pub fn after<T>(failure: Failure, undone: Result<T>) -> Failure {
 }
 
 fn fit(group: &str, members: &[Member]) -> Result<()> {
+    if !members.is_empty() && members.iter().all(|member| member.nets.is_empty()) {
+        return Err(Failure(format!(
+            "no machine of group {group} has a net, so there is no connection between them to keep"
+        )));
+    }
     if members.is_empty() {
         return Err(Failure(format!("no machine is in group {group}")));
     }
@@ -135,8 +140,12 @@ pub async fn resume(host: &impl Host, frozen: &Frozen) -> Result<()> {
 /// Removes every machine that is in the group now, so that its addresses are free, and the disks that a copy left.
 pub async fn clear(host: &impl Host, group: &str) -> Result<()> {
     let members = host.members(group).await?;
-    all(join_all(members.iter().map(|member| host.remove_machine(&member.id))).await)?;
-    sweep(host, group).await.map(drop)
+    let removed = all(join_all(members.iter().map(|member| host.remove_machine(&member.id))).await);
+    let swept = sweep(host, group).await;
+    match removed {
+        Ok(_) => swept.map(drop),
+        Err(failure) => Err(after(failure, swept)),
+    }
 }
 
 /// Removes the disks that were made for a copy and that no machine took, and answers how many there were.
@@ -177,6 +186,8 @@ pub async fn copy(host: &impl Host, frozen: &Frozen) -> Result<Vec<String>> {
             frozen.group
         )));
     }
+    // What a copy that was cut short left.
+    sweep(host, &frozen.group).await?;
     let disks = join_all(
         frozen
             .members
@@ -559,6 +570,11 @@ pub(crate) mod tests {
         let second_disk: fn(&mut Member) = |member| member.blocks.push("data".into());
         let no_address: fn(&mut Member) = |member| member.nets[0].address = None;
         let rules: fn(&mut Member) = |member| member.nets[0].egress = Egress::Rules(Vec::new());
+        let host = Fake::with_three_nodes();
+        for machine in host.machines.borrow_mut().iter_mut() {
+            machine.nets.clear();
+        }
+        assert!(freeze(&host, "g").await.is_err(), "nothing connects them");
         for spoil in [stopped, second_disk, no_address, rules] {
             let host = Fake::with_three_nodes();
             spoil(&mut host.machines.borrow_mut()[1]);

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ledger::History;
 
-/// What is wrong in one copy. All empty means the copy kept every promise.
+/// What is wrong in one copy. When every list is empty and there was a promise to look for, the copy kept its word.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
     /// Acknowledged and not there.

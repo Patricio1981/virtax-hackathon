@@ -53,9 +53,9 @@ fn arguments(name: &str, at: Ipv4Addr, all: &[(String, Ipv4Addr)], limits: Limit
 /// Makes the group and waits until its machines run. rqlite takes a while longer to choose a leader.
 pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Result<()> {
     let nodes = nodes(range)?;
-    if limits.lease.is_zero() || limits.lease > limits.silence {
+    if limits.lease.as_millis() == 0 || limits.lease > limits.silence {
         return Err(Failure(
-            "the leader lease has to be over 0 and no longer than the other limits".into(),
+            "the leader lease has to be 1 ms or more and no longer than the other limits".into(),
         ));
     }
     let host = Virtax {

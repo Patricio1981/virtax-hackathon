@@ -107,6 +107,7 @@ struct Copy {
     /// Seconds until every machine of the original was paused. One that is paused late runs on for a while without the
     /// others, and what it does then is in every copy.
     still_in: Option<f64>,
+    frozen_in: f64,
     faithful: bool,
     found: Found,
 }
@@ -183,6 +184,8 @@ struct Session {
     frozen: Frozen,
     history: History,
     was: Leadership,
+    /// Seconds from asking for the pauses until every point was ready.
+    frozen_in: f64,
     /// Whether a copy took the place of the originals already.
     replaced: bool,
 }
@@ -197,6 +200,7 @@ struct Before<'a> {
     /// Seconds from asking for the copies to all of them running.
     started_in: f64,
     still_in: Option<f64>,
+    frozen_in: f64,
     faithful: bool,
     /// What was not as it should be. No fault is tried on such a copy.
     wrong: Option<String>,
@@ -243,7 +247,8 @@ impl Session {
 
         let began = Instant::now();
         let frozen = group::freeze(&host, name).await?;
-        println!("frozen in {:.1} s", began.elapsed().as_secs_f64());
+        let frozen_in = began.elapsed().as_secs_f64();
+        println!("frozen in {frozen_in:.1} s");
         Ok(Self {
             host,
             database,
@@ -252,6 +257,7 @@ impl Session {
             frozen,
             history,
             was,
+            frozen_in,
             replaced: false,
         })
     }
@@ -288,6 +294,7 @@ impl Session {
             copy,
             started_in,
             still_in,
+            frozen_in: self.frozen_in,
             faithful,
             found,
         })?;
@@ -316,6 +323,7 @@ impl Session {
                 before: said,
                 started_in,
                 still_in: self.still_in(),
+                frozen_in: self.frozen_in,
                 faithful,
                 wrong,
             })?;
@@ -366,6 +374,11 @@ impl Session {
                 verdict.promises,
                 now.leader,
                 now.term
+            ),
+            (Some(_), None) => println!(
+                "{said} {}: the group recovered, and its rows could NOT be read: {}",
+                tried.leader,
+                tried.unread.as_deref().unwrap_or_default()
             ),
             _ => println!(
                 "{said} {}: the group did NOT recover within {:?}, so its rows could not be read",
@@ -425,9 +438,11 @@ impl Session {
         let frozen = &self.frozen.members;
         let original = |id: &str| frozen.iter().any(|member| member.was.id == id);
         if members.iter().any(|member| original(&member.id)) {
+            let mut ran = Ok(());
             for member in members.iter().filter(|member| !member.running) {
-                self.host.resume(&member.id).await?;
+                ran = ran.and(self.host.resume(&member.id).await);
             }
+            ran?;
         } else {
             group::clear(&self.host, group).await?;
         }

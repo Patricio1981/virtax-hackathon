@@ -243,10 +243,11 @@ fn whole(copies: &[Member]) -> bool {
     let Some(of) = of else {
         return !copies.is_empty();
     };
-    copies
+    let begun_to_lose_it = copies
         .iter()
-        .any(|member| !member.labels.contains_key(COPYING))
-        || (*of == copies.len().to_string() && copies.iter().all(|member| member.running))
+        .any(|member| !member.labels.contains_key(COPYING));
+    *of == copies.len().to_string()
+        && (begun_to_lose_it || copies.iter().all(|member| member.running))
 }
 
 /// Ends a [`replace`] that was cut short, wherever that was.
@@ -272,9 +273,8 @@ pub async fn back(host: &impl Host, group: &str) -> Result<Back> {
         let_go(host, group).await?;
         return Ok(Back::LetGo);
     }
-    let part = others
-        .iter()
-        .filter(|member| member.labels.contains_key(COPYING));
+    // Once a copy is begun, all that is not aside is of it, with its mark or without.
+    let part = others.iter().filter(|_| begun);
     let part = all(join_all(part.map(|member| host.remove_machine(&member.id))).await)?;
     let swept = part.len() + sweep(host, group).await?;
     if aside.is_empty() {
@@ -451,6 +451,22 @@ mod tests {
         assert_eq!(back(&host, "g").await.unwrap(), Back::LetGo);
         let now = host.everyone("g").await.unwrap();
         assert!(now.len() == 3 && now.iter().all(|member| member.id.starts_with("c-")));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn what_is_left_of_a_copy_is_not_taken_for_all_of_it() {
+        let host = Fake::with_three_nodes();
+        let (frozen, before) = frozen_and_running(&host).await;
+        let members = host.members("g").await.unwrap();
+        set_aside(&host, &members, &BTreeSet::new()).await.unwrap();
+        let copies = copy(&host, &frozen).await.unwrap();
+        // One has lost its mark, one still has it, and the third is gone.
+        let mut marked = host.members("g").await.unwrap()[1].clone();
+        marked.labels.insert(COPYING.into(), "3".into());
+        host.set_labels(&marked.id, &marked.labels).await.unwrap();
+        host.remove_machine(&copies[2]).await.unwrap();
+        assert_eq!(back(&host, "g").await.unwrap(), Back::PutBack);
+        assert_eq!(host.everyone("g").await.unwrap(), before);
     }
 
     #[tokio::test(flavor = "current_thread")]

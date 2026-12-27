@@ -96,6 +96,9 @@ change takes 11 to 12 s here; the time that `open` prints is the copy's alone.
 disk has to be the only one when the group is frozen. To run a second demo beside the first, give `up` a `--group` and a
 `--range` of its own, such as `--range 10.78.0.0/24`.
 
+**Give a group one command at a time.** Nothing keeps two of them apart: `back` while an `open` still runs can end in
+the originals being removed. The points of a run that was cut short stay until `down`.
+
 The machines are held until virtax says that their points are ready, about 6 s here: it does not say sooner that the
 instant was taken, and a machine that ran on before could put two instants in one copy. The originals feel that pause.
 rqlite with 2 s limits held an election after it, while the copies, which carry on from before it, did not.

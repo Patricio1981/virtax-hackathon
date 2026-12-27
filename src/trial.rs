@@ -52,6 +52,8 @@ pub struct Tried {
     pub leader_acknowledged: u64,
     /// Nothing when the group did not recover: no row can be read from it then, so none can be called lost.
     pub verdict: Option<Verdict>,
+    /// Why the rows of a group that did recover could not be read. There is no verdict then either.
+    pub unread: Option<String>,
 }
 
 impl Tried {
@@ -194,15 +196,18 @@ pub async fn trial(
         }
     };
     let led_after = tokio::time::timeout(plan.recovery, recovered).await.ok();
-    let verdict = match led_after {
-        Some(_) => {
-            let (rows, apart) = settled(database, &machines).await?;
-            let mut verdict = judge(&written.history, &rows);
-            verdict.apart = apart.iter().map(|at| group[*at].name.clone()).collect();
-            Some(verdict)
+    let (mut verdict, mut unread) = (None, None);
+    if led_after.is_some() {
+        // The fault was done, so that its rows cannot be read is a result too.
+        match settled(database, &machines).await {
+            Ok((rows, apart)) => {
+                let mut judged = judge(&written.history, &rows);
+                judged.apart = apart.iter().map(|at| group[*at].name.clone()).collect();
+                verdict = Some(judged);
+            }
+            Err(Failure(why)) => unread = Some(why),
         }
-        None => None,
-    };
+    }
     Ok(Tried {
         fault: plan.fault,
         queued: plan.mode == Mode::Queued,
@@ -213,6 +218,7 @@ pub async fn trial(
         leader_sent: written.leader_sent,
         leader_acknowledged: written.leader_acknowledged,
         verdict,
+        unread,
     })
 }
 
@@ -238,6 +244,8 @@ mod tests {
         split: bool,
         /// Its own rows in the first machine lack the first one.
         strays: bool,
+        /// Answers no question for rows.
+        mute: bool,
     }
 
     impl<'a> Cluster<'a> {
@@ -252,6 +260,7 @@ mod tests {
                 forgets: None,
                 split: false,
                 strays: false,
+                mute: false,
             }
         }
 
@@ -312,6 +321,9 @@ mod tests {
             Ok(())
         }
         async fn rows(&self, _: &str) -> Result<Vec<(u64, String)>> {
+            if self.mute {
+                return Err(Failure("no rows".into()));
+            }
             let rows = self.stored.borrow().clone();
             Ok(rows
                 .into_iter()
@@ -453,6 +465,18 @@ mod tests {
             .unwrap();
         assert!(!tried.kept());
         assert_eq!((tried.led_after, tried.verdict), (None, None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rows_that_cannot_be_read_after_a_fault_are_a_finding() {
+        let host = Fake::with_three_nodes();
+        let mut cluster = Cluster::over(&host);
+        cluster.mute = true;
+        let tried = run(&host, &cluster, Fault::Pause, Mode::Normal)
+            .await
+            .unwrap();
+        assert!(!tried.kept() && tried.led_after.is_some());
+        assert_eq!(tried.unread.as_deref(), Some("no rows"));
     }
 
     #[tokio::test(start_paused = true)]
