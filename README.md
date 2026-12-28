@@ -125,7 +125,7 @@ disks stay.
 
 ## Results
 
-One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 to 27 December 2026. These are
+One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 to 28 December 2026. These are
 all the runs of those days, with every version of midsentence since then.
 
 **Copies with no fault**, by rqlite's time limits (heartbeat, election and leader lease):
@@ -133,14 +133,14 @@ all the runs of those days, with every version of midsentence since then.
 | Limits | Faithful copies | Freezes they came from |
 | --- | --- | --- |
 | 10 s | 42 of 42 | 6 |
-| 5 s, what `up` gives | 42 of 42 | 10 |
+| 5 s, what `up` gives | 51 of 51 | 13 |
 | 2 s | 194 of 200 | 52 |
 | 1 s | 2 of 8 | 2 |
 | 1 s, with a lease of 0.5 s | 2 of 5 | 1 |
 
 Faithful means the same leader in the same term, and, in the copies of `check` and the first one of each `break`, every
 acknowledged write there, read through all three nodes: about 2,000 of them in most runs. The copies that a fault was
-going to be tried on are counted too. With limits of 5 s a copy was running again in 4.3 s in the median, 9.2 s at most.
+going to be tried on are counted too. With limits of 5 s a copy was running again in 4.4 s in the median, 9.2 s at most.
 
 **Every copy that was not faithful had held an election; no write was lost or changed in any.** 1 s is what rqlite uses
 unless it is told otherwise, so a group with rqlite's own limits is not copied faithfully: this is the main limit of the
@@ -153,18 +153,18 @@ in a copy that was not faithful, so this is not proven. `copies.jsonl` says how 
 
 | Fault | Times | Acknowledged writes lost |
 | --- | --- | --- |
-| Paused for 40 s | 13 | none |
-| Crashed, started again after 40 s | 15 | none |
-| Cut off for 40 s | 18 | none |
-| Crashed, with queued writes | 20 | 16, 6, 10, 4, 4, 0, 6, 0, 4, 1, 3, 0, 0, 1, 0, 0, 6, 13, 0, 12 |
+| Paused for 40 s | 14 | none |
+| Crashed, started again after 40 s | 16 | none |
+| Cut off for 40 s | 19 | none |
+| Crashed, with queued writes | 21 | 16, 6, 10, 4, 4, 0, 6, 0, 4, 1, 3, 0, 0, 1, 0, 0, 6, 13, 0, 12, 3 |
 
 Each trial had 1,340 to 3,289 acknowledged writes to look for. The last row is the loss that rqlite documents, and it
 shows that a real loss is found; it does not happen in every crash. Copies that lost writes were opened again, some of
 them twice, and showed the same writes missing every time. No loss in a few dozen trials is not proof that none can
 happen.
 
-The last 30 of these trials also compared each node's own rows with the group's, and they were the same every time. In
-10 cuts the leader was asked for 1,860 writes while it was cut off, and acknowledged none.
+The last 34 of these trials also compared each node's own rows with the group's, and they were the same every time. In
+11 cuts the leader was asked for 2,042 writes while it was cut off, and acknowledged none.
 
 **Runs that were cut short**: the finished copying code was killed in the middle of `open` 12 times and of `check`
 twice. One `back` was enough each time: every machine was there with its rows, and no disk was left over.
