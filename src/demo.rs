@@ -74,7 +74,7 @@ pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Re
         || !client.disks().list().label(GROUP, group).await?.is_empty();
     if there {
         return Err(Failure(format!(
-            "group {group} is there already; remove it with `groupfork --group {group} down`, or name another with \
+            "group {group} is there already; remove it with `midsentence --group {group} down`, or name another with \
              --group and give it a --range of its own"
         )));
     }

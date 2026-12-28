@@ -9,15 +9,15 @@ use tokio_stream::StreamExt;
 use virtax::{Arrival, Client, Ended, Exec, Phase, PointState, RemoveDisks, Written};
 
 /// The label that says which group a machine is in. Nothing without it is ever touched.
-pub const GROUP: &str = "groupfork.group";
+pub const GROUP: &str = "midsentence.group";
 
 /// The label of a machine that made way for a copy and is not removed yet, and how the labels begin that say what nets
 /// it had.
-pub const ASIDE: &str = "groupfork.aside";
+pub const ASIDE: &str = "midsentence.aside";
 
 /// The label of what a run makes on its way: a copy's machines until all of them run, its disks and those of what it
 /// replaced, and the points that no file says how to find yet. On a machine it says how many the copy is to have.
-pub const COPYING: &str = "groupfork.copying";
+pub const COPYING: &str = "midsentence.copying";
 
 pub type Result<T, E = Failure> = std::result::Result<T, E>;
 

@@ -4,18 +4,18 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use groupfork::check::{self, Found};
-use groupfork::demo::{self, Limits};
-use groupfork::fault::{self, Fault};
-use groupfork::group::{self, Frozen};
-use groupfork::host::{Failure, Host, Result, Virtax};
-use groupfork::kept::{Finding, Kept};
-use groupfork::ledger::{History, Ledger};
-use groupfork::lock::{self, Alone};
-use groupfork::rqlite::{Database, Leadership, Mode, Rqlite};
-use groupfork::swap::{self, Back};
-use groupfork::trial::{Plan, Tried, trial};
-use groupfork::verdict::{Verdict, judge};
+use midsentence::check::{self, Found};
+use midsentence::demo::{self, Limits};
+use midsentence::fault::{self, Fault};
+use midsentence::group::{self, Frozen};
+use midsentence::host::{Failure, Host, Result, Virtax};
+use midsentence::kept::{Finding, Kept};
+use midsentence::ledger::{History, Ledger};
+use midsentence::lock::{self, Alone};
+use midsentence::rqlite::{Database, Leadership, Mode, Rqlite};
+use midsentence::swap::{self, Back};
+use midsentence::trial::{Plan, Tried, trial};
+use midsentence::verdict::{Verdict, judge};
 use serde::Serialize;
 use virtax::Client;
 
@@ -26,7 +26,7 @@ use virtax::Client;
 #[command(version)]
 struct Cli {
     /// The group: every machine, point, disk and network it is about carries this name as a label. It is
-    /// groupfork-demo when none is given; `open` takes the one that is in its file.
+    /// midsentence-demo when none is given; `open` takes the one that is in its file.
     #[arg(long, global = true)]
     group: Option<String>,
     #[command(subcommand)]
@@ -415,7 +415,7 @@ impl Session {
             // The finding stands without the copy, so failing to keep it does not undo the run.
             match self.keep(said, tried).await {
                 Ok(path) => println!(
-                    "  kept: open it again with `groupfork open {}`",
+                    "  kept: open it again with `midsentence open {}`",
                     path.display()
                 ),
                 Err(why) => println!("  this copy could not be kept: {why}"),
@@ -544,7 +544,7 @@ async fn freeze(client: Client, group: &str, path: &Path) -> Result<bool> {
         let forgotten = group::forget(&host, &frozen).await;
         return Err(group::after(failure, forgotten));
     }
-    println!("start a copy with `groupfork open {}`", path.display());
+    println!("start a copy with `midsentence open {}`", path.display());
     Ok(true)
 }
 
@@ -650,7 +650,7 @@ async fn back(client: Client, group: &str) -> Result<bool> {
 }
 
 async fn run(cli: Cli) -> Result<bool> {
-    let group = cli.group.as_deref().unwrap_or("groupfork-demo");
+    let group = cli.group.as_deref().unwrap_or("midsentence-demo");
     // The group of an `open` is in its file.
     let _alone = match &cli.what {
         What::Open { .. } => None,
@@ -707,7 +707,7 @@ async fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(failure) => {
-            eprintln!("groupfork: {failure}");
+            eprintln!("midsentence: {failure}");
             ExitCode::from(2)
         }
     }

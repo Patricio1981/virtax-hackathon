@@ -341,7 +341,7 @@ mod tests {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path =
-            std::env::temp_dir().join(format!("groupfork-trial-{}-{next}", std::process::id()));
+            std::env::temp_dir().join(format!("midsentence-trial-{}-{next}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut ledger = Ledger::create(&path).unwrap();
         let group = host.members("g").await.unwrap();

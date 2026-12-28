@@ -16,7 +16,7 @@ pub struct Alone {
 fn place(folder: &Path, cluster: &str, group: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     (cluster, group).hash(&mut hasher);
-    folder.join(format!("groupfork-{:016x}.lock", hasher.finish()))
+    folder.join(format!("midsentence-{:016x}.lock", hasher.finish()))
 }
 
 /// Takes the group, and fails when another command on this computer has it. Two computers do not see each other's.
@@ -29,7 +29,7 @@ pub fn alone(folder: &Path, cluster: &str, group: &str) -> Result<Alone> {
     match file.try_lock() {
         Ok(()) => Ok(Alone { _file: file }),
         Err(TryLockError::WouldBlock) => Err(Failure(format!(
-            "another groupfork is working on group {group}; wait until it ends, or stop it first"
+            "another midsentence is working on group {group}; wait until it ends, or stop it first"
         ))),
         Err(TryLockError::Error(error)) => Err(wrong(error)),
     }
@@ -41,11 +41,11 @@ mod tests {
 
     #[test]
     fn a_group_is_taken_once_and_free_again_afterwards() {
-        let folder = std::env::temp_dir().join(format!("groupfork-lock-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("midsentence-lock-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let first = alone(&folder, "a", "g").unwrap();
         let Failure(why) = alone(&folder, "a", "g").unwrap_err();
-        assert!(why.contains("another groupfork"), "{why}");
+        assert!(why.contains("another midsentence"), "{why}");
         assert!(alone(&folder, "a", "other").is_ok());
         assert!(alone(&folder, "b", "g").is_ok(), "another cluster's group");
         drop(first);

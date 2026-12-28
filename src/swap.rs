@@ -182,7 +182,7 @@ pub async fn replace(host: &impl Host, frozen: &Frozen) -> Result<(Vec<String>, 
     let half_done = |member: &Member| member.is_aside() || member.labels.contains_key(COPYING);
     if host.everyone(group).await?.iter().any(half_done) {
         return Err(Failure(format!(
-            "an earlier run on group {group} was cut short; end it with `groupfork --group {group} back`"
+            "an earlier run on group {group} was cut short; end it with `midsentence --group {group} back`"
         )));
     }
     let unchanged = |Failure(why)| Failure(format!("the group was left as it is: {why}"));
@@ -211,7 +211,7 @@ pub async fn replace(host: &impl Host, frozen: &Frozen) -> Result<(Vec<String>, 
             Ok(()) => Ok((machines, took)),
             Err(Failure(why)) => Err(Failure(format!(
                 "the copy runs, and the machines it replaced could not all be removed: {why}; \
-                 `groupfork --group {group} back` tries again"
+                 `midsentence --group {group} back` tries again"
             ))),
         },
         Err(Failure(why)) => match put_back(host, group).await {
@@ -221,7 +221,7 @@ pub async fn replace(host: &impl Host, frozen: &Frozen) -> Result<(Vec<String>, 
             Err(more) => Err(after(
                 Failure(format!(
                     "no copy was started: {why}; the group's own machines are all there, and \
-                     `groupfork --group {group} back` tries again to put them back"
+                     `midsentence --group {group} back` tries again to put them back"
                 )),
                 Err::<(), _>(more),
             )),

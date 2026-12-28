@@ -1,11 +1,11 @@
-# groupfork
+# midsentence
 
 Copy a running group of [virtax](https://github.com/boxd-sh/virtax) machines at one instant, **without cutting the
 connections between them**, and check what each copy lost.
 
 A virtax point is one machine. A database cluster is several, and they are in the middle of a conversation: copy them
 one after another and the copies disagree about what was said, or find their connections dead and hold an election the
-original never had. groupfork freezes the whole group, and every copy wakes up in the middle of the same conversation.
+original never had. midsentence freezes the whole group, and every copy wakes up in the middle of the same conversation.
 From there the same instant can be tried again and again.
 
 > Made for the virtax Holiday Hackathon.
@@ -26,7 +26,7 @@ removed, since part of a group is not a copy of it, and originals that were set 
 
 ## What is new
 
-virtax pauses, captures and copies one machine. What groupfork adds to it:
+virtax pauses, captures and copies one machine. What midsentence adds to it:
 
 - **One instant of several machines**, captured so that no message is in one copy and unknown to the other, with the TCP
   connections between them still open in every copy.
@@ -54,13 +54,13 @@ export VIRTAX_API_KEY="$(cat .virtax-state/api-key)"
 
 ```sh
 cargo build --release
-target/release/groupfork up                             # three rqlite nodes on a network of their own
-target/release/groupfork check --copies 10 --out run-1  # fill, freeze, and check ten copies
-target/release/groupfork down                           # remove everything it made
+target/release/midsentence up                             # three rqlite nodes on a network of their own
+target/release/midsentence check --copies 10 --out run-1  # fill, freeze, and check ten copies
+target/release/midsentence down                           # remove everything it made
 
-target/release/groupfork up
-target/release/groupfork break --out run-2              # pause, crash and cut off the leader, each on a new copy
-target/release/groupfork down                           # also what `open` needs: open a kept copy before this
+target/release/midsentence up
+target/release/midsentence break --out run-2              # pause, crash and cut off the leader, each on a new copy
+target/release/midsentence down                           # also what `open` needs: open a kept copy before this
 ```
 
 Eight clients write to the nodes that stay and four to the leader itself, also while it is cut off: a leader that said
@@ -82,7 +82,7 @@ When a copy breaks a promise, or does not agree on a leader again within 90 s of
 the next one takes its place, and says how to get it back:
 
 ```sh
-target/release/groupfork open run-2/kept-crash.json     # the same broken copy, running again
+target/release/midsentence open run-2/kept-crash.json     # the same broken copy, running again
 ```
 
 `open` reads its rows again and ends with 0 when they show what was found the first time. The copy goes on running, to
@@ -94,17 +94,17 @@ crashes", so losing some there shows that the check finds losses. It is not a bu
 
 ### Any other group
 
-The copying knows nothing of rqlite. Give machines of your own the label `groupfork.group` with a name, and:
+The copying knows nothing of rqlite. Give machines of your own the label `midsentence.group` with a name, and:
 
 ```sh
-target/release/groupfork --group shop freeze --out shop.json  # one instant of all of them; they run on
-target/release/groupfork open shop.json                       # that instant again, as often as you like
+target/release/midsentence --group shop freeze --out shop.json  # one instant of all of them; they run on
+target/release/midsentence open shop.json                       # that instant again, as often as you like
 ```
 
 `open` starts the copies in the place of the machines the group has then. It pauses those and takes their nets away, and
 **removes them with their boot disks only once every copy runs**. If anything goes wrong before that, they get their
 nets back and run on, though connections between them may be gone. Until then both take memory. If `open` itself is cut
-short, `groupfork --group shop back` puts the machines back, or ends the change when the copies ran already. The whole
+short, `midsentence --group shop back` puts the machines back, or ends the change when the copies ran already. The whole
 change takes 11 to 12 s here; the time that `open` prints is the copy's alone.
 
 `down` removes everything with the label, whoever made it. Every net needs an address and no egress rules, and the boot
@@ -119,14 +119,14 @@ The machines are held until virtax says that their points are ready, about 6 s h
 instant was taken, and a machine that ran on before could put two instants in one copy. The originals feel that pause.
 rqlite with 2 s limits held an election after it, while the copies, which carry on from before it, did not.
 
-Everything groupfork makes carries the label `groupfork.group`, and it touches no machine without it. Labels that begin
-with `groupfork.` are its own to change. Of a machine that has it, the boot disk goes with the machine; other disks
-stay.
+Everything midsentence makes carries the label `midsentence.group`, and it touches no machine without it. Labels that
+begin with `midsentence.` are its own to change. Of a machine that has it, the boot disk goes with the machine; other
+disks stay.
 
 ## Results
 
 One 2-CPU, 8 GB cloud machine, virtax 0.1.17, rqlite 10.10.2 on three 256 MB machines, 25 to 27 December 2026. These are
-all the runs of those days, with every version of groupfork since then.
+all the runs of those days, with every version of midsentence since then.
 
 **Copies with no fault**, by rqlite's time limits (heartbeat, election and leader lease):
 

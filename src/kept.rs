@@ -194,7 +194,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn a_kept_copy_starts_again_with_its_writes_after_its_origin_is_gone() {
-        let folder = std::env::temp_dir().join(format!("groupfork-kept-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("midsentence-kept-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir(&folder).unwrap();
         for (name, id) in [("ledger.jsonl", 1), ("ledger-crash.jsonl", 2)] {

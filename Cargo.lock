@@ -343,7 +343,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "groupfork"
+name = "midsentence"
 version = "0.1.0"
 dependencies = [
  "clap",

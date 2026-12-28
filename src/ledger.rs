@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn what_is_written_is_read_back() {
-        let path = std::env::temp_dir().join(format!("groupfork-ledger-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("midsentence-ledger-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut ledger = Ledger::create(&path).unwrap();
         ledger.sent(1, "a").unwrap();
