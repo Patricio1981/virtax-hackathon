@@ -166,8 +166,8 @@ happen.
 The last 30 of these trials also compared each node's own rows with the group's, and they were the same every time. In
 10 cuts the leader was asked for 1,860 writes while it was cut off, and acknowledged none.
 
-**Runs that were cut short**: the finished copying code was killed in the middle of `open` 12 times and of `check` twice. One
-`back` was enough each time: every machine was there with its rows, and no disk was left over.
+**Runs that were cut short**: the finished copying code was killed in the middle of `open` 12 times and of `check`
+twice. One `back` was enough each time: every machine was there with its rows, and no disk was left over.
 
 **A group that is not rqlite**: two busybox machines with one TCP connection between them, counting messages. Frozen
 with `freeze` and opened twice, the count went on from the frozen instant each time, over the same connection.
