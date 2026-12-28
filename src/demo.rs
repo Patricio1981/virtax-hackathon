@@ -62,8 +62,17 @@ pub async fn up(client: &Client, group: &str, range: &str, limits: Limits) -> Re
     let host = Virtax {
         client: client.clone(),
     };
-    let networks = client.networks().list().label(GROUP, group).await?;
-    if !networks.is_empty() || !host.members(group).await?.is_empty() {
+    // Anything at all, since a failure below removes all that has the group's name: a point that `freeze` kept too.
+    let there = !client
+        .networks()
+        .list()
+        .label(GROUP, group)
+        .await?
+        .is_empty()
+        || !host.everyone(group).await?.is_empty()
+        || !client.points().list().label(GROUP, group).await?.is_empty()
+        || !client.disks().list().label(GROUP, group).await?.is_empty();
+    if there {
         return Err(Failure(format!(
             "group {group} is there already; remove it with `groupfork --group {group} down`, or name another with \
              --group and give it a --range of its own"

@@ -15,8 +15,8 @@ pub const GROUP: &str = "groupfork.group";
 /// it had.
 pub const ASIDE: &str = "groupfork.aside";
 
-/// The label of what a run makes on its way: a copy's machines until all of them run, its disks and those of what it replaced, and the points that no
-/// file says how to find yet. On a machine it says how many the copy is to have.
+/// The label of what a run makes on its way: a copy's machines until all of them run, its disks and those of what it
+/// replaced, and the points that no file says how to find yet. On a machine it says how many the copy is to have.
 pub const COPYING: &str = "groupfork.copying";
 
 pub type Result<T, E = Failure> = std::result::Result<T, E>;

@@ -60,7 +60,8 @@ enum What {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Do one fault to the leader of each copy, with a client writing, and look for lost writes. The originals are removed.
+    /// Do one fault to the leader of each copy, with clients writing, and look for lost writes. The originals are
+    /// removed.
     Break {
         /// The faults to try, each on a copy of its own. One named more than once is tried that often, always from the
         /// same instant.

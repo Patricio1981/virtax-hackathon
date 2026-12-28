@@ -24,6 +24,20 @@ From there the same instant can be tried again and again.
 If a machine cannot be frozen, the others run again and nothing is left behind. If one copy does not start, the rest are
 removed, since part of a group is not a copy of it, and originals that were set aside for it are put back.
 
+## What is new
+
+virtax pauses, captures and copies one machine. What groupfork adds to it:
+
+- **One instant of several machines**, captured so that no message is in one copy and unknown to the other, with the TCP
+  connections between them still open in every copy.
+- **A copy that takes the group's place without risking it.** The originals are kept until the whole copy runs, and a
+  run that is killed at any point can be ended with `back`.
+- **A test of a cluster that starts from the same running instant each time**, with a copy nothing was done to as its
+  control, and a failure that is kept running to be looked at again.
+
+All the code in this repository was written during the hackathon, from 22 December 2026 on, with Claude. rqlite, the
+virtax SDK and the other crates in `Cargo.toml` are other people's work, under their own licenses.
+
 ## Run it
 
 You need:
