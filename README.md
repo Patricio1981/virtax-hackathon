@@ -8,7 +8,7 @@ one after another and the copies disagree about what was said, or find their con
 original never had. midsentence freezes the whole group, and every copy wakes up in the middle of the same conversation.
 From there the same instant can be tried again and again.
 
-> Made for the virtax Holiday Hackathon.
+> Made for the virtax Holiday Hackathon. [A video of it running](video/midsentence.mp4), in under three minutes.
 
 ## How it works
 
